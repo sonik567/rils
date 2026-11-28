@@ -16,6 +16,7 @@ from ai_video_editor.core.encoders import load_or_detect
 from ai_video_editor.ui.analysis_page import AnalysisPage
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.home_page import HomePage
+from ai_video_editor.ui.library_page import LibraryPage
 from ai_video_editor.ui.project_page import ProjectPage
 from ai_video_editor.ui.settings_page import SettingsPage
 from ai_video_editor.ui.workers import TaskWorker
@@ -26,7 +27,7 @@ NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
     ("Создание видео", "project", ""),
     ("AI Монтаж", "analysis", ""),
     ("Редактор", None, "этап 4"),
-    ("Библиотека", None, "этап 3"),
+    ("Библиотека", "library", ""),
     ("Настройки", "settings", ""),
 )
 
@@ -47,11 +48,13 @@ class MainWindow(QMainWindow):
         self.home = HomePage(ctx)
         self.project = ProjectPage(ctx)
         self.analysis = AnalysisPage(ctx)
+        self.library = LibraryPage(ctx)
         self.settings = SettingsPage(ctx, on_recheck=self.start_encoder_check)
         self._pages: dict[str, QWidget] = {
             "home": self.home,
             "project": self.project,
             "analysis": self.analysis,
+            "library": self.library,
             "settings": self.settings,
         }
         for page in self._pages.values():
@@ -69,6 +72,7 @@ class MainWindow(QMainWindow):
 
         self.home.project_opened.connect(self.open_project)
         self.project.back_requested.connect(lambda: self._select("home"))
+        self.analysis.clips_ready.connect(lambda paths: self.library.add_paths(paths, category="clip"))
 
         container = QWidget()
         layout = QHBoxLayout(container)
@@ -94,6 +98,8 @@ class MainWindow(QMainWindow):
         key = current.data(Qt.ItemDataRole.UserRole)
         if key in self._pages:
             self.stack.setCurrentWidget(self._pages[key])
+            if key == "library":
+                self.library.refresh()
 
     def open_project(self, project_id: int) -> None:
         self.project.set_project(project_id)
@@ -128,6 +134,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - имя из Qt
         """Останавливаем фоновые задачи до выхода. Иначе Qt падает с «QThread destroyed while running»."""
         self.analysis.shutdown()
+        self.library.shutdown()
         for worker in (self._encoder_worker, self.project._import_worker, self.project._download_worker,
                        self.project._export_worker):
             if worker is not None:

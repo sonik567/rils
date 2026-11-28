@@ -15,7 +15,7 @@ from pathlib import Path
 from ai_video_editor.core.export import ExportSettings
 from ai_video_editor.core.media import MediaInfo
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE projects (
@@ -55,6 +55,35 @@ CREATE TABLE settings (
 );
 """
 
+# Версия 2: библиотека. Папки и записи ссылаются на файлы на диске, сами файлы не копируются и не удаляются.
+_LIBRARY_SCHEMA = """
+CREATE TABLE library_folders (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    parent_id   INTEGER REFERENCES library_folders(id) ON DELETE SET NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE library_items (
+    id          INTEGER PRIMARY KEY,
+    path        TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    folder_id   INTEGER REFERENCES library_folders(id) ON DELETE SET NULL,
+    kind        TEXT NOT NULL,
+    duration    REAL NOT NULL DEFAULT 0,
+    width       INTEGER NOT NULL DEFAULT 0,
+    height      INTEGER NOT NULL DEFAULT 0,
+    fps         REAL NOT NULL DEFAULT 0,
+    has_audio   INTEGER NOT NULL DEFAULT 0,
+    codec       TEXT NOT NULL DEFAULT '',
+    size_bytes  INTEGER NOT NULL DEFAULT 0,
+    thumb_path  TEXT,
+    added_at    TEXT NOT NULL
+);
+"""
+
+CATEGORIES = ("source", "clip", "audio", "image")
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -85,6 +114,32 @@ class ClipRow:
     out_point: float
 
 
+@dataclass(frozen=True)
+class LibraryFolder:
+    id: int
+    name: str
+    parent_id: int | None
+
+
+@dataclass(frozen=True)
+class LibraryItem:
+    id: int
+    path: str
+    name: str
+    category: str  # source | clip | audio | image
+    folder_id: int | None
+    kind: str  # video | audio | image
+    duration: float
+    width: int
+    height: int
+    fps: float
+    has_audio: bool
+    codec: str
+    size_bytes: int
+    thumb_path: str | None
+    added_at: str
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -101,7 +156,14 @@ class Database:
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             with self.conn:
-                self.conn.executescript("BEGIN;" + _SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;")
+                self.conn.executescript(
+                    "BEGIN;" + _SCHEMA + _LIBRARY_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                )
+        elif version == 1:
+            with self.conn:
+                self.conn.executescript(
+                    "BEGIN;" + _LIBRARY_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                )
         elif version > SCHEMA_VERSION:
             raise RuntimeError("База создана более новой версией приложения")
 
@@ -257,3 +319,122 @@ class Database:
         with self.conn:
             self.conn.execute("UPDATE clips SET position = ? WHERE id = ?", (other.position, current.id))
             self.conn.execute("UPDATE clips SET position = ? WHERE id = ?", (current.position, other.id))
+
+    # Библиотека: папки и записи о файлах. Файлы на диске не копируются и не удаляются.
+
+    def create_library_folder(self, name: str, parent_id: int | None = None) -> int:
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO library_folders (name, parent_id, created_at) VALUES (?, ?, ?)",
+                (name, parent_id, _now()),
+            )
+        return int(cur.lastrowid)
+
+    def list_library_folders(self) -> list[LibraryFolder]:
+        rows = self.conn.execute("SELECT * FROM library_folders ORDER BY name COLLATE NOCASE").fetchall()
+        return [LibraryFolder(id=r["id"], name=r["name"], parent_id=r["parent_id"]) for r in rows]
+
+    def rename_library_folder(self, folder_id: int, name: str) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE library_folders SET name = ? WHERE id = ?", (name, folder_id))
+
+    def delete_library_folder(self, folder_id: int) -> None:
+        """Удаляет папку. Записи из неё попадают в корень библиотеки, файлы остаются на диске."""
+        with self.conn:
+            self.conn.execute("DELETE FROM library_folders WHERE id = ?", (folder_id,))
+
+    def add_library_item(
+        self,
+        info: MediaInfo,
+        category: str,
+        thumb_path: str | None = None,
+        size_bytes: int = 0,
+        folder_id: int | None = None,
+    ) -> int | None:
+        """Добавляет файл в библиотеку. Если путь уже есть, возвращает None и ничего не меняет."""
+        if category not in CATEGORIES:
+            raise ValueError(f"Неизвестная категория: {category}")
+        name = Path(info.path).name
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO library_items (path, name, category, folder_id, kind, duration, width, "
+                "height, fps, has_audio, codec, size_bytes, thumb_path, added_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (info.path, name, category, folder_id, info.kind, info.duration, info.width, info.height,
+                 info.fps, int(info.has_audio), info.codec, size_bytes, thumb_path, _now()),
+            )
+        return int(cur.lastrowid) if cur.rowcount else None
+
+    def library_item_exists(self, path: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM library_items WHERE path = ?", (path,)).fetchone() is not None
+
+    def list_library(
+        self,
+        folder_id: int | None = None,
+        category: str | None = None,
+        search: str = "",
+        sort: str = "added",
+    ) -> list[LibraryItem]:
+        """folder_id: None — все папки, 0 — только без папки, иначе id папки."""
+        where: list[str] = []
+        params: list[object] = []
+        if folder_id is not None:
+            if folder_id == 0:
+                where.append("folder_id IS NULL")
+            else:
+                where.append("folder_id = ?")
+                params.append(folder_id)
+        if category:
+            where.append("category = ?")
+            params.append(category)
+        if search.strip():
+            where.append("name LIKE ? ESCAPE '\\'")
+            escaped = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            params.append(f"%{escaped}%")
+        order = {
+            "name": "name COLLATE NOCASE",
+            "added": "added_at DESC, id DESC",
+            "duration": "duration DESC",
+            "size": "size_bytes DESC",
+        }.get(sort, "added_at DESC, id DESC")
+        sql = "SELECT * FROM library_items"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += f" ORDER BY {order}"
+        return [self._library_item(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def get_library_item(self, item_id: int) -> LibraryItem | None:
+        row = self.conn.execute("SELECT * FROM library_items WHERE id = ?", (item_id,)).fetchone()
+        return self._library_item(row) if row else None
+
+    def _library_item(self, row: sqlite3.Row) -> LibraryItem:
+        return LibraryItem(
+            id=row["id"],
+            path=row["path"],
+            name=row["name"],
+            category=row["category"],
+            folder_id=row["folder_id"],
+            kind=row["kind"],
+            duration=row["duration"],
+            width=row["width"],
+            height=row["height"],
+            fps=row["fps"],
+            has_audio=bool(row["has_audio"]),
+            codec=row["codec"],
+            size_bytes=row["size_bytes"],
+            thumb_path=row["thumb_path"],
+            added_at=row["added_at"],
+        )
+
+    def rename_library_item(self, item_id: int, name: str) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE library_items SET name = ? WHERE id = ?", (name, item_id))
+
+    def move_library_item(self, item_id: int, folder_id: int | None) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE library_items SET folder_id = ? WHERE id = ?", (folder_id, item_id))
+
+    def remove_library_item(self, item_id: int) -> None:
+        """Убирает запись из библиотеки. Файл на диске не трогает."""
+        with self.conn:
+            self.conn.execute("DELETE FROM library_items WHERE id = ?", (item_id,))

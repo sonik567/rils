@@ -67,6 +67,9 @@ def analysis_root() -> Path:
 
 
 class AnalysisPage(QWidget):
+    # Пути созданных роликов: библиотека добавляет их как готовые ролики.
+    clips_ready = Signal(list)
+
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self.ctx = ctx
@@ -591,7 +594,9 @@ class AnalysisPage(QWidget):
             self.status.setText("Отмена создания роликов…")
 
     def _on_clips_done(self, files: object, out_dir: Path) -> None:
-        count = len(list(files))  # type: ignore[arg-type]
+        paths = [str(f) for f in files]  # type: ignore[union-attr]
+        count = len(paths)
+        self.clips_ready.emit(paths)
         self.status.setText(f"Создано роликов: {count}. Папка: {out_dir}")
         QMessageBox.information(self, "Ролики готовы", f"Создано отдельных роликов: {count}\n\n{out_dir}")
 
