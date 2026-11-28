@@ -1,14 +1,20 @@
-"""Страница «AI Монтаж»: распознавание речи, выбор моментов, добавление в ролик.
+"""Страница «AI Монтаж».
 
-Анализ идёт в фоне. Транскрипт кэшируется, поэтому повторный запуск с другими
-параметрами быстрее. Отмена работает во время распознавания и между этапами.
+Вкладки:
+- «Моменты» — найденные фрагменты: предпросмотр, выбор нескольких, сортировка,
+  пакетное создание отдельных роликов (каждый момент — свой файл).
+- «Транскрипция» — полный текст с таймкодами, копирование, предпросмотр фрагмента.
+
+Анализ и рендер идут в фоне и отменяются. Транскрипт кэшируется по файлу.
 """
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -21,34 +27,60 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ai_video_editor.app_platform.paths import cache_dir
-from ai_video_editor.core.analysis import AnalysisCancelled, AnalysisParams, Candidate, analyze_media
+from ai_video_editor.core.analysis import (
+    AnalysisCancelled,
+    AnalysisParams,
+    Candidate,
+    analyze_media,
+    load_transcript,
+)
+from ai_video_editor.core.clips import ASPECTS, MODES, ClipRequest, ClipsCancelled, render_separate_clips
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
 
 LANGUAGES = (("Авто", None), ("Русский", "ru"), ("English", "en"))
+SORTS = (("По оценке", "score"), ("По времени в видео", "time"))
+MODE_LABELS = {"blur": "Размытый фон (весь кадр)", "crop": "Центральный кроп"}
+
+
+def analysis_root() -> Path:
+    return cache_dir() / "analysis"
 
 
 class AnalysisPage(QWidget):
-    timeline_changed = Signal()
-
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self.ctx = ctx
         self.project_id: int | None = None
         self._worker: TaskWorker | None = None
+        self._clip_worker: TaskWorker | None = None
         self._candidates: list[Candidate] = []
+        self._transcript: list[dict] = []
         self._media_ids: list[int] = []
+        self._media_paths: list[Path] = []
+        self._pending_seek_ms: int | None = None
+        self._play_end_ms: int | None = None
+        self._media_index = -1
+
+        self._player = QMediaPlayer(self)
+        self._audio = QAudioOutput(self)
+        self._player.setAudioOutput(self._audio)
+        self._player.mediaStatusChanged.connect(self._on_media_status)
+        self._player.positionChanged.connect(self._on_position)
+        self._player.errorOccurred.connect(lambda _e, msg: self.status.setText(f"Ошибка воспроизведения: {msg}"))
 
         title = QLabel("AI Монтаж")
         title.setObjectName("title")
 
         self.media_combo = QComboBox()
+        self.media_combo.currentIndexChanged.connect(self._on_media_changed)
         self.count_spin = QSpinBox()
         self.count_spin.setRange(1, 50)
         self.count_spin.setValue(10)
@@ -61,10 +93,10 @@ class AnalysisPage(QWidget):
         for label, code in LANGUAGES:
             self.language_combo.addItem(label, code)
 
-        settings_box = QGroupBox("Параметры")
+        settings_box = QGroupBox("Анализ")
         form = QFormLayout(settings_box)
         form.addRow("Исходное видео:", self.media_combo)
-        form.addRow("Сколько клипов:", self.count_spin)
+        form.addRow("Сколько моментов искать:", self.count_spin)
         form.addRow("Длительность клипа:", self.target_spin)
         form.addRow("Язык речи:", self.language_combo)
 
@@ -74,9 +106,9 @@ class AnalysisPage(QWidget):
         self.cancel_btn = QPushButton("Отмена")
         self.cancel_btn.setVisible(False)
         self.cancel_btn.clicked.connect(self._cancel)
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.run_btn, 1)
-        buttons.addWidget(self.cancel_btn)
+        run_row = QHBoxLayout()
+        run_row.addWidget(self.run_btn, 1)
+        run_row.addWidget(self.cancel_btn)
 
         self.progress = QProgressBar()
         self.progress.setVisible(False)
@@ -84,16 +116,25 @@ class AnalysisPage(QWidget):
         self.status.setObjectName("status")
         self.status.setWordWrap(True)
 
-        self.results = QListWidget()
-        self.results.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
-        self.add_btn = QPushButton("Добавить выбранный в ролик")
-        self.add_btn.setEnabled(False)
-        self.add_btn.clicked.connect(self.add_selected_to_timeline)
-        self.results.itemDoubleClicked.connect(lambda _item: self.add_selected_to_timeline())
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_moments_tab(), "Моменты")
+        self.tabs.addTab(self._build_transcript_tab(), "Транскрипция")
+
+        self.video = QVideoWidget()
+        self._player.setVideoOutput(self.video)
+        self.video.setMinimumHeight(260)
+        self.preview_info = QLabel("Предпросмотр: выберите момент и нажмите «Предпросмотр»")
+        self.preview_info.setObjectName("hint")
+        self.stop_btn = QPushButton("■ Стоп")
+        self.stop_btn.clicked.connect(self._stop_preview)
+
+        preview_row = QHBoxLayout()
+        preview_row.addWidget(self.preview_info, 1)
+        preview_row.addWidget(self.stop_btn)
 
         note = QLabel(
-            "Распознавание речи идёт локально (faster-whisper). При первом запуске модель "
-            "скачивается из интернета, это несколько сотен мегабайт."
+            "Распознавание речи идёт локально (faster-whisper). Первый запуск скачивает модель, "
+            "это несколько сотен мегабайт."
         )
         note.setObjectName("hint")
         note.setWordWrap(True)
@@ -102,32 +143,133 @@ class AnalysisPage(QWidget):
         layout.setContentsMargins(28, 24, 28, 24)
         layout.addWidget(title)
         layout.addWidget(settings_box)
-        layout.addLayout(buttons)
+        layout.addLayout(run_row)
         layout.addWidget(self.progress)
         layout.addWidget(self.status)
-        layout.addWidget(QLabel("Найденные моменты (по убыванию оценки):"))
-        layout.addWidget(self.results, 1)
-        layout.addWidget(self.add_btn)
+        layout.addWidget(self.tabs, 1)
+        layout.addWidget(self.video)
+        layout.addLayout(preview_row)
         layout.addWidget(note)
 
-    # Проект
+        self._set_moment_controls(False)
+
+    def _build_moments_tab(self) -> QWidget:
+        tab = QWidget()
+        self.sort_combo = QComboBox()
+        for label, key in SORTS:
+            self.sort_combo.addItem(label, key)
+        self.sort_combo.currentIndexChanged.connect(lambda _i: self._refresh_moments())
+
+        self.results = QListWidget()
+        self.results.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.results.itemDoubleClicked.connect(lambda _item: self.preview_selected())
+        self.results.itemSelectionChanged.connect(self._update_selection_info)
+
+        self.select_all_btn = QPushButton("Выбрать все")
+        self.select_all_btn.clicked.connect(self.results.selectAll)
+        self.clear_sel_btn = QPushButton("Снять выделение")
+        self.clear_sel_btn.clicked.connect(self.results.clearSelection)
+        self.preview_btn = QPushButton("▶ Предпросмотр")
+        self.preview_btn.clicked.connect(self.preview_selected)
+
+        self.aspect_combo = QComboBox()
+        for aspect in ASPECTS:
+            self.aspect_combo.addItem(aspect, aspect)
+        self.mode_combo = QComboBox()
+        for mode in MODES:
+            self.mode_combo.addItem(MODE_LABELS[mode], mode)
+        self.create_btn = QPushButton("Создать отдельные ролики")
+        self.create_btn.setObjectName("primary")
+        self.create_btn.clicked.connect(self.create_separate_clips)
+
+        self.selection_info = QLabel("")
+        self.selection_info.setObjectName("hint")
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Сортировка:"))
+        top.addWidget(self.sort_combo)
+        top.addStretch(1)
+        top.addWidget(self.select_all_btn)
+        top.addWidget(self.clear_sel_btn)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.preview_btn)
+        bottom.addStretch(1)
+        bottom.addWidget(QLabel("Формат:"))
+        bottom.addWidget(self.aspect_combo)
+        bottom.addWidget(self.mode_combo)
+        bottom.addWidget(self.create_btn)
+
+        self.clip_progress = QProgressBar()
+        self.clip_progress.setVisible(False)
+        self.clip_cancel_btn = QPushButton("Отменить создание")
+        self.clip_cancel_btn.setVisible(False)
+        self.clip_cancel_btn.clicked.connect(self._cancel_clips)
+        clip_row = QHBoxLayout()
+        clip_row.addWidget(self.clip_progress, 1)
+        clip_row.addWidget(self.clip_cancel_btn)
+
+        layout = QVBoxLayout(tab)
+        layout.addLayout(top)
+        layout.addWidget(self.results, 1)
+        layout.addWidget(self.selection_info)
+        layout.addLayout(bottom)
+        layout.addLayout(clip_row)
+        return tab
+
+    def _build_transcript_tab(self) -> QWidget:
+        tab = QWidget()
+        self.transcript_list = QListWidget()
+        self.transcript_list.itemDoubleClicked.connect(self._preview_transcript_item)
+        self.copy_btn = QPushButton("Копировать весь текст")
+        self.copy_btn.clicked.connect(self._copy_transcript)
+        self.transcript_hint = QLabel("Транскрипция появится после AI-анализа выбранного видео.")
+        self.transcript_hint.setObjectName("hint")
+        row = QHBoxLayout()
+        row.addWidget(self.transcript_hint, 1)
+        row.addWidget(self.copy_btn)
+        layout = QVBoxLayout(tab)
+        layout.addWidget(self.transcript_list, 1)
+        layout.addLayout(row)
+        return tab
+
+    # Проект и файл
 
     def set_project(self, project_id: int) -> None:
         self.project_id = project_id
         self._candidates = []
+        self._transcript = []
         self.results.clear()
+        self.transcript_list.clear()
+        self.media_combo.blockSignals(True)
         self.media_combo.clear()
         self._media_ids = []
+        self._media_paths = []
         for row in self.ctx.db.list_media(project_id):
             if row.info.kind == "video" and row.info.has_audio:
                 self.media_combo.addItem(f"{row.info.name} · {format_duration(row.info.duration)}")
                 self._media_ids.append(row.id)
+                self._media_paths.append(Path(row.info.path))
+        self.media_combo.blockSignals(False)
         self.run_btn.setEnabled(bool(self._media_ids) and self.ctx.tools_ready)
         if not self._media_ids:
             self.status.setText("В проекте нет видео со звуком. Добавьте его на странице «Создание видео».")
         else:
             self.status.setText("")
-        self.add_btn.setEnabled(False)
+            self._on_media_changed(0)
+        self._set_moment_controls(False)
+
+    def _current_media(self) -> Path | None:
+        if self._media_index < 0 or self._media_index >= len(self._media_paths):
+            return None
+        return self._media_paths[self._media_index]
+
+    def _on_media_changed(self, index: int) -> None:
+        self._media_index = index
+        self._candidates = []
+        self.results.clear()
+        self._set_moment_controls(False)
+        self._load_saved_transcript()
 
     # Анализ
 
@@ -137,9 +279,8 @@ class AnalysisPage(QWidget):
         if not self.ctx.tools_ready:
             QMessageBox.warning(self, "Нет ffmpeg", "Не найдены ffmpeg и ffprobe.")
             return
-
-        row = next((m for m in self.ctx.db.list_media(self.project_id) if m.id == self._media_ids[self.media_combo.currentIndex()]), None)
-        if row is None:
+        media_path = self._current_media()
+        if media_path is None:
             return
         target = float(self.target_spin.value())
         params = AnalysisParams(
@@ -149,29 +290,20 @@ class AnalysisPage(QWidget):
             target_dur=target,
             language=self.language_combo.currentData(),
         )
-        media_path = Path(row.info.path)
-        work = cache_dir() / "analysis"  # подпапка на каждый файл создаётся внутри analyze_media
-
         worker = TaskWorker(
-            lambda report, cancel: analyze_media(
-                media_path,
-                work,
-                params,
-                on_progress=report,
-                cancel=cancel,
-            ),
+            lambda report, cancel: analyze_media(media_path, analysis_root(), params, on_progress=report, cancel=cancel),
             self,
         )
         worker.progress.connect(self._on_progress)
-        worker.succeeded.connect(self._on_done)
-        worker.failed.connect(self._on_failed)
+        worker.succeeded.connect(self._on_analysis_done)
+        worker.failed.connect(self._on_analysis_failed)
         worker.cancelled.connect(lambda: self.status.setText("Анализ отменён"))
-        worker.finished.connect(self._on_finished)
+        worker.finished.connect(self._on_analysis_finished)
         self._worker = worker
 
         self.results.clear()
         self._candidates = []
-        self.add_btn.setEnabled(False)
+        self._set_moment_controls(False)
         self.run_btn.setEnabled(False)
         self.cancel_btn.setVisible(True)
         self.progress.setValue(0)
@@ -188,12 +320,43 @@ class AnalysisPage(QWidget):
         self.progress.setValue(int(fraction * 100))
         self.status.setText(text)
 
-    def _on_done(self, result: object) -> None:
+    def _on_analysis_done(self, result: object) -> None:
         candidates, language = result  # type: ignore[misc]
         self._candidates = list(candidates)
-        for index, cand in enumerate(self._candidates, start=1):
+        self._refresh_moments()
+        lang_note = f" · язык: {language}" if language else ""
+        if self._candidates:
+            self.status.setText(f"Найдено моментов: {len(self._candidates)}{lang_note}")
+        else:
+            self.status.setText("Подходящих моментов не найдено. Попробуйте другую длительность или видео с речью.")
+        self._load_saved_transcript()
+
+    def _on_analysis_failed(self, message: str) -> None:
+        self.status.setText("Ошибка анализа")
+        QMessageBox.critical(self, "Ошибка AI-анализа", message)
+
+    def _on_analysis_finished(self) -> None:
+        self._worker = None
+        self.progress.setVisible(False)
+        self.cancel_btn.setVisible(False)
+        self.run_btn.setEnabled(bool(self._media_ids) and self.ctx.tools_ready)
+
+    # Список моментов
+
+    def _ordered_indices(self) -> list[int]:
+        indices = list(range(len(self._candidates)))
+        if self.sort_combo.currentData() == "time":
+            indices.sort(key=lambda i: self._candidates[i].start)
+        else:
+            indices.sort(key=lambda i: self._candidates[i].score, reverse=True)
+        return indices
+
+    def _refresh_moments(self) -> None:
+        self.results.clear()
+        for number, index in enumerate(self._ordered_indices(), start=1):
+            cand = self._candidates[index]
             text = (
-                f"#{index} · оценка {cand.score:.1f} · "
+                f"#{number} · оценка {cand.score:.1f} · "
                 f"{format_duration(cand.start)} → {format_duration(cand.end)} "
                 f"({format_duration(cand.duration)})\n{cand.title}"
             )
@@ -203,35 +366,180 @@ class AnalysisPage(QWidget):
                 snippet = cand.text if len(cand.text) <= 160 else cand.text[:157].rstrip() + "…"
                 text += f"\nТекст: {snippet}"
             item = QListWidgetItem(text)
-            item.setData(Qt.ItemDataRole.UserRole, index - 1)
+            item.setData(Qt.ItemDataRole.UserRole, index)
             self.results.addItem(item)
-        lang_note = f" · язык: {language}" if language else ""
-        self.status.setText(f"Найдено моментов: {len(self._candidates)}{lang_note}")
-        self.add_btn.setEnabled(bool(self._candidates))
-        if not self._candidates:
-            self.status.setText("Подходящих моментов не найдено. Попробуйте другую длительность или видео с речью.")
+        self._set_moment_controls(bool(self._candidates))
+        self._update_selection_info()
 
-    def _on_failed(self, message: str) -> None:
-        self.status.setText("Ошибка анализа")
-        QMessageBox.critical(self, "Ошибка AI-анализа", message)
+    def _set_moment_controls(self, enabled: bool) -> None:
+        for widget in (self.select_all_btn, self.clear_sel_btn, self.preview_btn, self.create_btn,
+                       self.sort_combo, self.aspect_combo, self.mode_combo):
+            widget.setEnabled(enabled)
 
-    def _on_finished(self) -> None:
-        self._worker = None
-        self.progress.setVisible(False)
-        self.cancel_btn.setVisible(False)
-        self.run_btn.setEnabled(bool(self._media_ids) and self.ctx.tools_ready)
+    def _selected_indices(self) -> list[int]:
+        return [int(item.data(Qt.ItemDataRole.UserRole)) for item in self.results.selectedItems()]
 
-    # Ролик
+    def _selected_candidates(self) -> list[Candidate]:
+        return [self._candidates[i] for i in self._selected_indices()]
 
-    def add_selected_to_timeline(self) -> None:
+    def _update_selection_info(self) -> None:
+        chosen = self._selected_candidates()
+        if not chosen:
+            self.selection_info.setText("Выберите один или несколько моментов (Ctrl/Cmd + клик).")
+            self.create_btn.setText("Создать отдельные ролики")
+            return
+        total = sum(c.duration for c in chosen)
+        self.selection_info.setText(f"Выбрано: {len(chosen)} · общая длительность {format_duration(total)}")
+        self.create_btn.setText(f"Создать отдельные ролики ({len(chosen)})")
+
+    # Предпросмотр
+
+    def preview_selected(self) -> None:
+        chosen = self._selected_candidates()
+        if not chosen:
+            self.status.setText("Сначала выберите момент")
+            return
+        cand = chosen[0]
+        self._play_range(cand.start, cand.end, f"Момент: {cand.title}")
+
+    def _play_range(self, start: float, end: float, label: str) -> None:
+        media_path = self._current_media()
+        if media_path is None:
+            return
+        self._player.stop()
+        self._play_end_ms = int(end * 1000)
+        self._pending_seek_ms = int(start * 1000)
+        self._player.setSource(QUrl.fromLocalFile(str(media_path)))
+        self.preview_info.setText(f"{label} · {format_duration(start)} → {format_duration(end)}")
+        self._player.play()
+
+    def _stop_preview(self) -> None:
+        self._player.stop()
+        self._play_end_ms = None
+        self._pending_seek_ms = None
+
+    def _on_media_status(self, status) -> None:
+        loaded = (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia)
+        if self._pending_seek_ms is not None and status in loaded:
+            self._player.setPosition(self._pending_seek_ms)
+            self._pending_seek_ms = None
+
+    def _on_position(self, position_ms: int) -> None:
+        if self._play_end_ms is not None and position_ms >= self._play_end_ms:
+            self._player.pause()
+            self._play_end_ms = None
+
+    # Транскрипция
+
+    def _load_saved_transcript(self) -> None:
+        self.transcript_list.clear()
+        self._transcript = []
+        media = self._current_media()
+        if media is None:
+            return
+        saved = load_transcript(media, analysis_root())
+        if saved is None:
+            self.transcript_hint.setText("Транскрипция появится после AI-анализа этого видео.")
+            return
+        self._transcript = list(saved.get("segments", []))
+        for seg in self._transcript:
+            start, end = float(seg.get("start", 0.0)), float(seg.get("end", 0.0))
+            text = str(seg.get("text", "")).strip()
+            item = QListWidgetItem(f"{format_duration(start)} → {format_duration(end)}\n{text}")
+            item.setData(Qt.ItemDataRole.UserRole, (start, end))
+            self.transcript_list.addItem(item)
+        self.transcript_hint.setText(
+            f"Язык: {saved.get('language', '?')} · фрагментов: {len(self._transcript)}. Двойной клик — предпросмотр."
+        )
+
+    def _preview_transcript_item(self, item: QListWidgetItem) -> None:
+        start, end = item.data(Qt.ItemDataRole.UserRole)
+        self._play_range(float(start), float(end), "Фрагмент транскрипции")
+
+    def _copy_transcript(self) -> None:
+        if not self._transcript:
+            self.status.setText("Транскрипции пока нет")
+            return
+        lines = [
+            f"[{format_duration(float(s.get('start', 0)))} → {format_duration(float(s.get('end', 0)))}] "
+            f"{str(s.get('text', '')).strip()}"
+            for s in self._transcript
+        ]
+        QGuiApplication.clipboard().setText("\n".join(lines))
+        self.status.setText("Транскрипция скопирована в буфер обмена")
+
+    # Отдельные ролики
+
+    def _output_folder(self) -> Path | None:
         if self.project_id is None:
+            return None
+        project = self.ctx.db.get_project(self.project_id)
+        media = self._current_media()
+        if project is None or media is None:
+            return None
+        base = Path(project.folder or ".")
+        return base / f"{project.name} — клипы" / media.stem
+
+    def create_separate_clips(self) -> None:
+        if self._clip_worker is not None:
             return
-        item = self.results.currentItem()
-        if item is None:
-            self.status.setText("Выберите момент в списке")
+        indices = sorted(self._selected_indices())
+        if not indices:
+            self.status.setText("Выберите моменты для создания роликов")
             return
-        cand = self._candidates[int(item.data(Qt.ItemDataRole.UserRole))]
-        media_id = self._media_ids[self.media_combo.currentIndex()]
-        self.ctx.db.add_clip(self.project_id, media_id, cand.start, cand.end)
-        self.status.setText(f"Добавлено в ролик: {cand.title}")
-        self.timeline_changed.emit()
+        media = self._current_media()
+        out_dir = self._output_folder()
+        if media is None or out_dir is None:
+            return
+        # Файлы нумеруются в порядке времени в исходном видео: clip_01 — самый ранний момент.
+        chosen = [self._candidates[i] for i in indices]
+        chosen.sort(key=lambda c: c.start)
+        requests = [ClipRequest(c.start, c.end, c.title, c.score, c.text) for c in chosen]
+        aspect = self.aspect_combo.currentData()
+        mode = self.mode_combo.currentData()
+
+        worker = TaskWorker(
+            lambda report, cancel: render_separate_clips(
+                media, requests, out_dir, aspect=aspect, mode=mode, on_progress=report, cancel=cancel
+            ),
+            self,
+        )
+        worker.progress.connect(lambda fraction, text: (self.clip_progress.setValue(int(fraction * 100)),
+                                                        self.status.setText(text)))
+        worker.succeeded.connect(lambda files: self._on_clips_done(files, out_dir))
+        worker.failed.connect(lambda msg: QMessageBox.critical(self, "Ошибка создания роликов", msg))
+        worker.cancelled.connect(lambda: self.status.setText("Создание роликов отменено"))
+        worker.finished.connect(self._on_clips_finished)
+        self._clip_worker = worker
+        self.clip_progress.setValue(0)
+        self.clip_progress.setVisible(True)
+        self.clip_cancel_btn.setVisible(True)
+        self.create_btn.setEnabled(False)
+        worker.start()
+
+    def _cancel_clips(self) -> None:
+        if self._clip_worker is not None:
+            self._clip_worker.request_cancel()
+            self.status.setText("Отмена создания роликов…")
+
+    def _on_clips_done(self, files: object, out_dir: Path) -> None:
+        count = len(list(files))  # type: ignore[arg-type]
+        self.status.setText(f"Создано роликов: {count}. Папка: {out_dir}")
+        QMessageBox.information(self, "Ролики готовы", f"Создано отдельных роликов: {count}\n\n{out_dir}")
+
+    def _on_clips_finished(self) -> None:
+        self._clip_worker = None
+        self.clip_progress.setVisible(False)
+        self.clip_cancel_btn.setVisible(False)
+        self._set_moment_controls(bool(self._candidates))
+        self._update_selection_info()
+
+    # Завершение
+
+    def shutdown(self) -> None:
+        """Останавливает фоновые задачи перед закрытием окна."""
+        self._player.stop()
+        for worker in (self._worker, self._clip_worker):
+            if worker is not None:
+                worker.request_cancel()
+                worker.wait(15000)

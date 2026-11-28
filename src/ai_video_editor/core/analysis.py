@@ -71,6 +71,17 @@ def _cache_key(media: Path, audio_track: Optional[int]) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def transcript_file(media: Path, cache_root: Path, audio_track: Optional[int] = None) -> Path:
+    """Где лежит сохранённый транскрипт для файла (тот же ключ, что у analyze_media)."""
+    return cache_root / _cache_key(media, audio_track) / "transcript.json"
+
+
+def load_transcript(media: Path, cache_root: Path, audio_track: Optional[int] = None) -> Optional[dict]:
+    """Готовый транскрипт без повторного распознавания или None, если его ещё нет."""
+    path = transcript_file(media, cache_root, audio_track)
+    return _load_transcript(path) if path.is_file() else None
+
+
 def _load_transcript(path: Path) -> Optional[dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))

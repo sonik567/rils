@@ -342,6 +342,10 @@ def _run_encode(cmd: List[str], duration: float,
     finally:
         timer.cancel()
         reader.join(timeout=2)
+        # Закрываем каналы: иначе на пакетной обработке дескрипторы копятся.
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
     return proc.returncode, tail, (stopped[0] if stopped else None)
 
 

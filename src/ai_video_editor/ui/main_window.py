@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidget,
@@ -68,7 +69,6 @@ class MainWindow(QMainWindow):
 
         self.home.project_opened.connect(self.open_project)
         self.project.back_requested.connect(lambda: self._select("home"))
-        self.analysis.timeline_changed.connect(self.project.reload_timeline)
 
         container = QWidget()
         layout = QHBoxLayout(container)
@@ -124,3 +124,13 @@ class MainWindow(QMainWindow):
     def encoders_changed(self) -> None:
         self.project.refresh_encoders()
         self.settings.refresh_encoders()
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - имя из Qt
+        """Останавливаем фоновые задачи до выхода. Иначе Qt падает с «QThread destroyed while running»."""
+        self.analysis.shutdown()
+        for worker in (self._encoder_worker, self.project._import_worker, self.project._download_worker,
+                       self.project._export_worker):
+            if worker is not None:
+                worker.request_cancel()
+                worker.wait(15000)
+        super().closeEvent(event)
