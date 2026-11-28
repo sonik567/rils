@@ -236,5 +236,129 @@ class BurnInTests(FixtureCase):
         self.assertFalse(list(self.out.glob("*.partial.mp4")))
 
 
+
+class OverlayTimelineTests(unittest.TestCase):
+    """Запасной путь без libass: шкала состояний и цвета кадров Pillow."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_timeline_covers_clip_without_gaps(self):
+        from ai_video_editor.core import subtitle_overlay as ov
+
+        words = subs.clip_words(SEGMENTS, 0.0, 3.0)
+        states = ov.build_states(words, 0.0, 3.0, subs.preset_style("word_highlight"), self.work)
+        self.assertGreater(len(states), 3)
+        self.assertAlmostEqual(states[0].start, 0.0)
+        self.assertAlmostEqual(states[-1].end, 3.0)
+        for a, b in zip(states, states[1:]):
+            self.assertAlmostEqual(a.end, b.start, places=6)
+
+    def test_highlight_colour_appears_only_after_word_is_spoken(self):
+        from PIL import Image
+        from ai_video_editor.engine import subtitles as es
+        from ai_video_editor.core import subtitle_overlay as ov
+
+        style = subs.preset_style("word_highlight")
+        accent = tuple(int(es.ACCENT_PALETTE[style.highlight][0][i:i + 2], 16) for i in (1, 3, 5))
+        states = ov.build_states(subs.clip_words(SEGMENTS, 0.0, 3.0), 0.0, 3.0, style, self.work)
+        lit = [s for s in states if s.image is not None]
+
+        def accent_pixels(path):
+            img = Image.open(path).convert("RGBA")
+            data = img.getdata()
+            return sum(1 for r, g, b, a in data if a > 200 and abs(r - accent[0]) < 12
+                       and abs(g - accent[1]) < 12 and abs(b - accent[2]) < 12)
+
+        counts = [accent_pixels(s.image) for s in lit]
+        self.assertEqual(counts[0] > 0, True)            # первое слово уже подсвечено
+        self.assertGreater(counts[-1], counts[0])          # подсветка растёт по мере речи
+
+    def test_concat_list_points_at_every_state(self):
+        from ai_video_editor.core import subtitle_overlay as ov
+
+        states = ov.build_states(subs.clip_words(SEGMENTS, 0.0, 3.0), 0.0, 3.0,
+                                 subs.preset_style("classic"), self.work)
+        listing = ov.write_concat_list(states, self.work, 3.0)
+        text = listing.read_text(encoding="utf-8")
+        self.assertEqual(text.count("duration "), len(states))
+        self.assertIn("file 'blank.png'", text)
+
+    def test_no_speech_gives_no_states(self):
+        from ai_video_editor.core import subtitle_overlay as ov
+
+        self.assertEqual(ov.build_states([], 0.0, 3.0, subs.preset_style("classic"), self.work), [])
+
+
+@requires_ffmpeg
+class OverlayBurnInTests(FixtureCase):
+    """Те же проверки кадров, что и для ASS, но с принудительным путём без libass."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.out = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_pillow_overlay_puts_text_into_the_frames(self):
+        from unittest import mock
+        from ai_video_editor.core import ffmpeg_select
+        from ai_video_editor.engine import render as engine_render
+
+        req = ClipRequest(0.0, 3.0, "тест", 5.0, "привет всем сегодня",
+                          words=tuple(subs.clip_words(SEGMENTS, 0.0, 3.0)))
+        style = subs.preset_style("big_dynamic")
+        with mock.patch.object(ffmpeg_select, "supports_ass", return_value=False):
+            styled = render_separate_clips(self.fixtures.video_av, [req], self.out / "ov",
+                                           subtitles=style)[0]
+        meta = json.loads((self.out / "ov" / "clip_01.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["subtitle_backend"], "overlay")
+
+        empty_ass = self.out / "empty.ass"
+        empty_ass.write_text(subs.build_clip_ass(list(req.words), 0.0, 3.0, style)
+                             .split("\nDialogue:")[0] + "\n", encoding="utf-8")
+        reference = self.out / "reference.mp4"
+        engine_render.render_clip(self.fixtures.video_av, 0.0, 3.0, reference, ass_path=empty_ass,
+                                  aspect="9:16", mode="blur", crf=21, preset="veryfast")
+        size = _size(styled)
+        for at in (0.8, 1.3):
+            rows = _changed_rows(_frame(reference, at, size), _frame(styled, at, size), size)
+            self.assertTrue(rows, f"в {at} с текст не попал в кадр")
+            self.assertGreater(min(rows), size[1] * 0.5, f"в {at} с текст должен быть внизу")
+        rows = _changed_rows(_frame(reference, 0.2, size), _frame(styled, 0.2, size), size)
+        self.assertEqual(rows, [], "до первого слова кадры совпадают")
+
+    def test_overlay_clip_keeps_duration_and_audio(self):
+        from unittest import mock
+        from ai_video_editor.core import ffmpeg_select
+        from ai_video_editor.core.media import probe
+        from ai_video_editor.app_platform.binaries import find_tool
+
+        req = ClipRequest(0.0, 2.0, "тест", words=tuple(subs.clip_words(SEGMENTS, 0.0, 3.0)))
+        with mock.patch.object(ffmpeg_select, "supports_ass", return_value=False):
+            out = render_separate_clips(self.fixtures.video_av, [req], self.out,
+                                        subtitles=subs.preset_style("classic"))[0]
+        info = probe(out, find_tool("ffprobe"))
+        self.assertAlmostEqual(info.duration, 2.0, delta=0.2)
+        self.assertTrue(info.has_audio)
+
+    def test_overlay_cancel_leaves_no_partial(self):
+        from unittest import mock
+        from ai_video_editor.core import ffmpeg_select
+
+        req = ClipRequest(0.0, 2.0, "тест", words=tuple(subs.clip_words(SEGMENTS, 0.0, 3.0)))
+        cancel = threading.Event()
+        cancel.set()
+        with mock.patch.object(ffmpeg_select, "supports_ass", return_value=False):
+            with self.assertRaises(Cancelled):
+                render_separate_clips(self.fixtures.video_av, [req], self.out,
+                                      subtitles=subs.preset_style("classic"), cancel=cancel)
+        self.assertFalse(list(self.out.glob("*.partial.mp4")))
+
 if __name__ == "__main__":
     unittest.main()

@@ -75,13 +75,17 @@ class ClipGuardTests(FixtureCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_subtitled_clips_refused_before_any_file_when_no_ass(self):
+    def test_without_ass_subtitles_use_pillow_overlay(self):
+        import json
+
         req = ClipRequest(0.0, 1.5, "тест", words=({"word": "привет", "start": 0.2, "end": 0.8},))
         with mock.patch.object(sel, "supports_ass", return_value=False):
-            with self.assertRaises(sel.SubtitlesUnavailable):
-                render_separate_clips(self.fixtures.video_av, [req], self.out,
-                                      subtitles=preset_style("classic"))
-        self.assertFalse(list(self.out.glob("*.mp4")) if self.out.exists() else [])
+            files = render_separate_clips(self.fixtures.video_av, [req], self.out,
+                                          subtitles=preset_style("classic"))
+        self.assertTrue(files[0].is_file())
+        meta = json.loads((self.out / "clip_01.json").read_text(encoding="utf-8"))
+        self.assertEqual((meta["subtitles"], meta["subtitle_backend"]), ("on", "overlay"))
+        self.assertFalse((self.out / "clip_01.ass").exists())
 
     def test_clips_without_subtitles_still_work_without_ass(self):
         req = ClipRequest(0.0, 1.5, "тест")

@@ -3,21 +3,23 @@
 Каждый момент рендерится в свой файл (clip_01.mp4, clip_02.mp4, …) с сохранением
 исходных таймкодов в clip_01.json. Клипы не склеиваются в один ролик.
 
-Если субтитры включены, для каждого клипа строится свой ASS-файл из пословных
-таймкодов этого же окна (core.subtitles) и встраивается в видео фильтром libass.
-Рендер делает движок ViralCut (engine.render.render_clip), второго механизма нет.
+Субтитры накладываются одним из двух способов, по возможностям ffmpeg на машине:
+- ASS через фильтр libass (`ass`), если сборка его поддерживает;
+- кадры Pillow + наложение ffmpeg (core.subtitle_overlay), если libass нет.
+Оба способа используют одни и те же слова, тайминги и оформление, а предпросмотр
+идёт тем же путём, что и ролик. Рендер видео делает движок ViralCut.
 Отмена убивает текущий ffmpeg; незавершённый файл удаляется, готовые клипы остаются.
 """
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Sequence
 
-from ai_video_editor.core.ffmpeg_select import SubtitlesUnavailable, require_ass
-from ai_video_editor.core.process import Cancelled
+from ai_video_editor.core.process import Cancelled, run_ffmpeg
 from ai_video_editor.core.subtitles import SubtitleStyle, build_clip_ass
 
 ProgressFn = Callable[[float, str], None]
@@ -59,32 +61,26 @@ def _validate(requests: Sequence[ClipRequest], aspect: str, mode: str,
         subtitles.validate()
 
 
-def _subtitle_file(out_dir: Path, stem: str, req: ClipRequest,
-                   subtitles: Optional[SubtitleStyle]) -> tuple[Optional[Path], str]:
-    """Пишет .ass рядом с роликом. Возвращает (путь или None, статус для метаданных)."""
-    if subtitles is None or not subtitles.enabled:
-        return None, "off"
-    ass_text = build_clip_ass(list(req.words), req.start, req.end, subtitles, hook="")
-    if ass_text is None:
-        return None, "no_speech"
-    ass_path = out_dir / f"{stem}.ass"
-    ass_path.write_text(ass_text, encoding="utf-8")
-    return ass_path, "on"
-
-
-def _render(source: Path, req: ClipRequest, out: Path, *, end: float, aspect: str, mode: str,
-            ass_path: Optional[Path], on_progress, cancel) -> None:
-    """Один рендер через движок. Отмена и ошибки превращаются в понятные исключения."""
+def subtitle_plan(req: ClipRequest, end: float, subtitles: Optional[SubtitleStyle]) -> str:
+    """Как накладывать субтитры: off | no_speech | ass | overlay."""
+    from ai_video_editor.core.ffmpeg_select import supports_ass
     from ai_video_editor.engine import config as engine_config
+
+    if subtitles is None or not subtitles.enabled:
+        return "off"
+    if build_clip_ass(list(req.words), req.start, end, subtitles) is None:
+        return "no_speech"
+    return "ass" if supports_ass(engine_config.ffmpeg()) else "overlay"
+
+
+def _engine_render(source: Path, start: float, end: float, out: Path, *, ass_path: Optional[Path],
+                   aspect: str, mode: str, on_progress, cancel) -> None:
     from ai_video_editor.engine import render as engine_render
     from ai_video_editor.engine.utils import MediaError
 
-    if ass_path is not None:
-        # Проверка до запуска ffmpeg: иначе каждый ролик падал бы с непонятным «No such filter».
-        require_ass(engine_config.ffmpeg())
     try:
         engine_render.render_clip(
-            source, req.start, end, out,
+            source, start, end, out,
             ass_path=ass_path, aspect=aspect, mode=mode,
             on_progress=on_progress, crf=21, preset="veryfast", cancel=cancel,
         )
@@ -92,10 +88,50 @@ def _render(source: Path, req: ClipRequest, out: Path, *, end: float, aspect: st
         raise Cancelled() from None
     except MediaError as exc:
         if ass_path is not None and "'ass'" in str(exc):
-            raise SubtitlesUnavailable(
-                "ffmpeg не смог наложить субтитры: фильтр «ass» недоступен в этой сборке."
-            ) from exc
+            # Сборка без libass выбирается заранее (subtitle_plan); сюда попадаем, только если
+            # ffmpeg «соврал» в проверке. Тогда остаётся путь через кадры Pillow.
+            raise RuntimeError("фильтр ass недоступен в этой сборке ffmpeg") from exc
         raise
+
+
+def _render_clip_file(source: Path, req: ClipRequest, out: Path, *, end: float, aspect: str,
+                      mode: str, plan: str, subtitles: Optional[SubtitleStyle], stem: str,
+                      out_dir: Path, on_progress, cancel) -> None:
+    """Рендер одного ролика по выбранному способу. Пишет в out (это уже временный .partial)."""
+    from ai_video_editor.core import subtitle_overlay
+    from ai_video_editor.core.media import probe
+    from ai_video_editor.engine import config as engine_config
+
+    def progress(fraction: float) -> None:
+        if on_progress is not None:
+            on_progress(fraction, "")
+
+    clip_len = end - req.start
+    if plan == "ass":
+        ass_text = build_clip_ass(list(req.words), req.start, end, subtitles)
+        ass_path = out_dir / f"{stem}.ass"
+        ass_path.write_text(ass_text or "", encoding="utf-8")
+        _engine_render(source, req.start, end, out, ass_path=ass_path, aspect=aspect, mode=mode,
+                       on_progress=lambda f: progress(f), cancel=cancel)
+        return
+
+    if plan == "overlay":
+        with tempfile.TemporaryDirectory(prefix=f".{stem}-overlay-", dir=out.parent) as work_name:
+            work = Path(work_name)
+            base = work / "base.mp4"
+            _engine_render(source, req.start, end, base, ass_path=None, aspect=aspect, mode=mode,
+                           on_progress=lambda f: progress(0.7 * f), cancel=cancel)
+            frames = work / "frames"
+            states = subtitle_overlay.build_states(list(req.words), req.start, end, subtitles, frames)
+            listing = subtitle_overlay.write_concat_list(states, frames, clip_len)
+            info = probe(source, engine_config.ffprobe() or "ffprobe")
+            args = subtitle_overlay.overlay_args(base, listing, out, has_audio=bool(info.has_audio))
+            run_ffmpeg(engine_config.ffmpeg(), args, duration=clip_len,
+                       on_progress=lambda f: progress(0.7 + 0.3 * f), cancel=cancel)
+        return
+
+    _engine_render(source, req.start, end, out, ass_path=None, aspect=aspect, mode=mode,
+                   on_progress=lambda f: progress(f), cancel=cancel)
 
 
 def render_separate_clips(
@@ -122,16 +158,17 @@ def render_separate_clips(
         stem = clip_stem(index)
         out = out_dir / f"{stem}.mp4"
         partial = out_dir / f"{stem}.partial.mp4"
-        ass_path, sub_status = _subtitle_file(out_dir, stem, req, subtitles)
+        plan = subtitle_plan(req, req.end, subtitles)
 
-        def clip_progress(fraction: float, _index: int = index) -> None:
+        def clip_progress(fraction: float, _text: str = "", _index: int = index) -> None:
             if on_progress is not None:
                 done = (_index - 1 + max(0.0, min(1.0, fraction))) / total
                 on_progress(done, f"Ролик {_index} из {total}")
 
         try:
-            _render(source, req, partial, end=req.end, aspect=aspect, mode=mode,
-                    ass_path=ass_path, on_progress=clip_progress, cancel=cancel)
+            _render_clip_file(source, req, partial, end=req.end, aspect=aspect, mode=mode, plan=plan,
+                              subtitles=subtitles, stem=stem, out_dir=out_dir,
+                              on_progress=clip_progress, cancel=cancel)
         except BaseException:
             partial.unlink(missing_ok=True)
             raise
@@ -141,10 +178,11 @@ def render_separate_clips(
             "index": index, "file": out.name, "start": req.start, "end": req.end,
             "title": req.title, "score": req.score, "text": req.text,
             "source": str(source), "aspect": aspect, "mode": mode,
-            "subtitles": sub_status,
+            "subtitles": "on" if plan in ("ass", "overlay") else plan,
+            "subtitle_backend": plan if plan in ("ass", "overlay") else None,
         }
-        if ass_path is not None:
-            meta["subtitle_file"] = ass_path.name
+        if plan == "ass":
+            meta["subtitle_file"] = f"{stem}.ass"
         (out_dir / f"{stem}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         results.append(out)
 
@@ -165,25 +203,17 @@ def render_subtitle_preview(
     on_progress: Optional[ProgressFn] = None,
     cancel: Optional[threading.Event] = None,
 ) -> Path:
-    """Короткий предпросмотр оформления: тот же рендер, что и для клипа, но первые секунды момента.
-
-    Файл пишется рядом с out_path и не попадает в папку роликов: вызывающий код выбирает
-    каталог предпросмотра.
-    """
+    """Короткий предпросмотр оформления тем же путём, что и ролик: первые секунды момента."""
     _validate([req], aspect, mode, subtitles)
     end = min(req.end, req.start + max(MIN_CLIP_SECONDS, seconds))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     partial = out_path.with_name(out_path.stem + ".partial.mp4")
-    ass_path = None
-    if subtitles.enabled:
-        ass_text = build_clip_ass(list(req.words), req.start, end, subtitles)
-        if ass_text is not None:
-            ass_path = out_path.with_suffix(".ass")
-            ass_path.write_text(ass_text, encoding="utf-8")
+    plan = subtitle_plan(req, end, subtitles)
     try:
-        _render(source, req, partial, end=end, aspect=aspect, mode=mode, ass_path=ass_path,
-                on_progress=(lambda f: on_progress(f, "Предпросмотр")) if on_progress else None,
-                cancel=cancel)
+        _render_clip_file(source, req, partial, end=end, aspect=aspect, mode=mode, plan=plan,
+                          subtitles=subtitles, stem=out_path.stem, out_dir=out_path.parent,
+                          on_progress=(lambda f, _t: on_progress(f, "Предпросмотр")) if on_progress else None,
+                          cancel=cancel)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
