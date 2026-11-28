@@ -8,7 +8,7 @@
 import os
 import sys
 
-from PyInstaller.utils.hooks import collect_submodules  # noqa: F401 - при необходимости
+from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))  # noqa: F821 - SPECPATH задаёт PyInstaller
 APP_NAME = "AIVideoEditor"
@@ -32,7 +32,7 @@ a = Analysis(  # noqa: F821
     binaries=binaries,
     # Шрифты субтитров и модель лиц YuNet нужны движку во время работы.
     datas=[(os.path.join(ROOT, "src", "ai_video_editor", "assets"), "ai_video_editor/assets")],
-    hiddenimports=[],
+    hiddenimports=collect_submodules("yt_dlp") + ["psutil"],  # экстракторы yt-dlp и psutil подгружаются динамически
     # torch и openai-whisper не используются: распознавание идёт через faster-whisper (CTranslate2).
     excludes=["torch", "whisper", "tkinter"],
     noarchive=False,
