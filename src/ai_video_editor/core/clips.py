@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Sequence
 
+from ai_video_editor.core.ffmpeg_select import SubtitlesUnavailable, require_ass
 from ai_video_editor.core.process import Cancelled
 from ai_video_editor.core.subtitles import SubtitleStyle, build_clip_ass
 
@@ -74,8 +75,13 @@ def _subtitle_file(out_dir: Path, stem: str, req: ClipRequest,
 def _render(source: Path, req: ClipRequest, out: Path, *, end: float, aspect: str, mode: str,
             ass_path: Optional[Path], on_progress, cancel) -> None:
     """Один рендер через движок. Отмена и ошибки превращаются в понятные исключения."""
+    from ai_video_editor.engine import config as engine_config
     from ai_video_editor.engine import render as engine_render
+    from ai_video_editor.engine.utils import MediaError
 
+    if ass_path is not None:
+        # Проверка до запуска ffmpeg: иначе каждый ролик падал бы с непонятным «No such filter».
+        require_ass(engine_config.ffmpeg())
     try:
         engine_render.render_clip(
             source, req.start, end, out,
@@ -84,6 +90,12 @@ def _render(source: Path, req: ClipRequest, out: Path, *, end: float, aspect: st
         )
     except engine_render.RenderCancelled:
         raise Cancelled() from None
+    except MediaError as exc:
+        if ass_path is not None and "'ass'" in str(exc):
+            raise SubtitlesUnavailable(
+                "ffmpeg не смог наложить субтитры: фильтр «ass» недоступен в этой сборке."
+            ) from exc
+        raise
 
 
 def render_separate_clips(
