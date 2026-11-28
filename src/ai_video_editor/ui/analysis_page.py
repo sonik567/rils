@@ -18,6 +18,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -150,7 +152,9 @@ class AnalysisPage(QWidget):
         note.setObjectName("hint")
         note.setWordWrap(True)
 
-        layout = QVBoxLayout(self)
+        # Вся страница прокручивается: иначе на небольшом окне нижние элементы уходят за край.
+        body = QWidget()
+        layout = QVBoxLayout(body)
         layout.setContentsMargins(28, 24, 28, 24)
         layout.addWidget(title)
         layout.addWidget(settings_box)
@@ -161,6 +165,15 @@ class AnalysisPage(QWidget):
         layout.addWidget(self.video)
         layout.addLayout(preview_row)
         layout.addWidget(note)
+        self.tabs.setMinimumHeight(360)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(body)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
 
         self._set_moment_controls(False)
 
@@ -398,10 +411,11 @@ class AnalysisPage(QWidget):
         self._update_selection_info()
 
     def _set_moment_controls(self, enabled: bool) -> None:
-        for widget in (self.select_all_btn, self.clear_sel_btn, self.preview_btn, self.create_btn,
+        for widget in (self.select_all_btn, self.clear_sel_btn, self.preview_btn,
                        self.sort_combo, self.aspect_combo, self.mode_combo):
             widget.setEnabled(enabled)
-        self._update_subtitle_buttons()
+        # Кнопка создания зависит от выбора, а не только от наличия моментов.
+        self._update_selection_info()
 
     def _selected_indices(self) -> list[int]:
         return [int(item.data(Qt.ItemDataRole.UserRole)) for item in self.results.selectedItems()]
@@ -411,13 +425,16 @@ class AnalysisPage(QWidget):
 
     def _update_selection_info(self) -> None:
         chosen = self._selected_candidates()
+        busy = self._clip_worker is not None
         if not chosen:
             self.selection_info.setText("Выберите один или несколько моментов (Ctrl/Cmd + клик).")
             self.create_btn.setText("Создать отдельные ролики")
-            return
-        total = sum(c.duration for c in chosen)
-        self.selection_info.setText(f"Выбрано: {len(chosen)} · общая длительность {format_duration(total)}")
-        self.create_btn.setText(f"Создать отдельные ролики ({len(chosen)})")
+            self.create_btn.setEnabled(False)
+        else:
+            total = sum(c.duration for c in chosen)
+            self.selection_info.setText(f"Выбрано: {len(chosen)} · общая длительность {format_duration(total)}")
+            self.create_btn.setText(f"Создать отдельные ролики ({len(chosen)})")
+            self.create_btn.setEnabled(not busy)
         self._update_subtitle_buttons()
 
     def _update_subtitle_buttons(self) -> None:
