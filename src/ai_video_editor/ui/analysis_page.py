@@ -199,6 +199,9 @@ class AnalysisPage(QWidget):
             )
             if cand.hook:
                 text += f"\nХук: {cand.hook}"
+            if cand.text:
+                snippet = cand.text if len(cand.text) <= 160 else cand.text[:157].rstrip() + "…"
+                text += f"\nТекст: {snippet}"
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, index - 1)
             self.results.addItem(item)
