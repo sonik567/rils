@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, QUrl, Qt
+from PySide6.QtCore import QSize, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -53,6 +53,8 @@ CATEGORY_BY_KIND = {"video": "source", "audio": "audio", "image": "image"}
 
 
 class LibraryPage(QWidget):
+    open_in_editor = Signal(int)
+
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self.ctx = ctx
@@ -137,6 +139,8 @@ class LibraryPage(QWidget):
         self.rename_btn.clicked.connect(self.rename_selected)
         self.move_btn = QPushButton("Переместить в папку…")
         self.move_btn.clicked.connect(self.move_selected)
+        self.editor_btn = QPushButton("Открыть в редакторе")
+        self.editor_btn.clicked.connect(self._send_to_editor)
         self.remove_btn = QPushButton("Убрать из библиотеки")
         self.remove_btn.setObjectName("danger")
         self.remove_btn.clicked.connect(self.remove_selected)
@@ -153,7 +157,8 @@ class LibraryPage(QWidget):
         actions.addWidget(self.open_folder_btn, 0, 1)
         actions.addWidget(self.rename_btn, 1, 0)
         actions.addWidget(self.move_btn, 1, 1)
-        actions.addWidget(self.remove_btn, 2, 0, 1, 2)
+        actions.addWidget(self.editor_btn, 2, 0)
+        actions.addWidget(self.remove_btn, 2, 1)
 
         right = QVBoxLayout()
         right.addWidget(self.preview_stack, 3)
@@ -260,7 +265,8 @@ class LibraryPage(QWidget):
         self._current = item
         self._player.stop()
         has = item is not None
-        for btn in (self.play_btn, self.open_folder_btn, self.rename_btn, self.move_btn, self.remove_btn):
+        for btn in (self.play_btn, self.open_folder_btn, self.rename_btn, self.move_btn, self.remove_btn,
+                    self.editor_btn):
             btn.setEnabled(has)
         if item is None:
             self.details.setText("Выберите материал в списке. Двойной клик запускает предпросмотр.")
@@ -480,6 +486,16 @@ class LibraryPage(QWidget):
             self._player.stop()
             self.ctx.db.remove_library_item(item.id)
             self.refresh_items()
+
+    def _send_to_editor(self) -> None:
+        item = self._selected_item()
+        if item is None:
+            return
+        if not Path(item.path).exists():
+            QMessageBox.warning(self, "Файл не найден", f"Файл отсутствует на диске:\n{item.path}")
+            return
+        self._player.stop()
+        self.open_in_editor.emit(item.id)
 
     def shutdown(self) -> None:
         self._player.stop()

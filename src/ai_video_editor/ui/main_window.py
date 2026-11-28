@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from ai_video_editor.core.encoders import load_or_detect
 from ai_video_editor.ui.analysis_page import AnalysisPage
 from ai_video_editor.ui.context import AppContext
+from ai_video_editor.ui.editor_page import EditorPage
 from ai_video_editor.ui.home_page import HomePage
 from ai_video_editor.ui.library_page import LibraryPage
 from ai_video_editor.ui.project_page import ProjectPage
@@ -26,7 +27,7 @@ NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
     ("Главная", "home", ""),
     ("Создание видео", "project", ""),
     ("AI Монтаж", "analysis", ""),
-    ("Редактор", None, "этап 4"),
+    ("Редактор", "editor", ""),
     ("Библиотека", "library", ""),
     ("Настройки", "settings", ""),
 )
@@ -49,12 +50,14 @@ class MainWindow(QMainWindow):
         self.project = ProjectPage(ctx)
         self.analysis = AnalysisPage(ctx)
         self.library = LibraryPage(ctx)
+        self.editor = EditorPage(ctx)
         self.settings = SettingsPage(ctx, on_recheck=self.start_encoder_check)
         self._pages: dict[str, QWidget] = {
             "home": self.home,
             "project": self.project,
             "analysis": self.analysis,
             "library": self.library,
+            "editor": self.editor,
             "settings": self.settings,
         }
         for page in self._pages.values():
@@ -73,6 +76,7 @@ class MainWindow(QMainWindow):
         self.home.project_opened.connect(self.open_project)
         self.project.back_requested.connect(lambda: self._select("home"))
         self.analysis.clips_ready.connect(lambda paths: self.library.add_paths(paths, category="clip"))
+        self.library.open_in_editor.connect(self.open_in_editor)
 
         container = QWidget()
         layout = QHBoxLayout(container)
@@ -100,11 +104,18 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self._pages[key])
             if key == "library":
                 self.library.refresh()
+            if key == "editor":
+                self.editor.refresh_timelines()
+                self.editor.refresh_sources()
 
     def open_project(self, project_id: int) -> None:
         self.project.set_project(project_id)
         self.analysis.set_project(project_id)
         self._select("project")
+
+    def open_in_editor(self, item_id: int) -> None:
+        self.editor.add_library_item(item_id)
+        self._select("editor")
 
     def start_encoder_check(self, force: bool = False) -> None:
         if not self.ctx.ffmpeg:
@@ -135,6 +146,7 @@ class MainWindow(QMainWindow):
         """Останавливаем фоновые задачи до выхода. Иначе Qt падает с «QThread destroyed while running»."""
         self.analysis.shutdown()
         self.library.shutdown()
+        self.editor.shutdown()
         for worker in (self._encoder_worker, self.project._import_worker, self.project._download_worker,
                        self.project._export_worker):
             if worker is not None:

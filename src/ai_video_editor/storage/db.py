@@ -15,7 +15,7 @@ from pathlib import Path
 from ai_video_editor.core.export import ExportSettings
 from ai_video_editor.core.media import MediaInfo
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE projects (
@@ -79,6 +79,17 @@ CREATE TABLE library_items (
     size_bytes  INTEGER NOT NULL DEFAULT 0,
     thumb_path  TEXT,
     added_at    TEXT NOT NULL
+);
+"""
+
+# Версия 3: сохранённые монтажи редактора. data — JSON модели core.timeline.Timeline.
+_EDITOR_SCHEMA = """
+CREATE TABLE editor_timelines (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    data        TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
 );
 """
 
@@ -157,12 +168,19 @@ class Database:
         if version == 0:
             with self.conn:
                 self.conn.executescript(
-                    "BEGIN;" + _SCHEMA + _LIBRARY_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                    "BEGIN;" + _SCHEMA + _LIBRARY_SCHEMA + _EDITOR_SCHEMA
+                    + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
                 )
         elif version == 1:
             with self.conn:
                 self.conn.executescript(
-                    "BEGIN;" + _LIBRARY_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                    "BEGIN;" + _LIBRARY_SCHEMA + _EDITOR_SCHEMA
+                    + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                )
+        elif version == 2:
+            with self.conn:
+                self.conn.executescript(
+                    "BEGIN;" + _EDITOR_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
                 )
         elif version > SCHEMA_VERSION:
             raise RuntimeError("База создана более новой версией приложения")
@@ -438,3 +456,35 @@ class Database:
         """Убирает запись из библиотеки. Файл на диске не трогает."""
         with self.conn:
             self.conn.execute("DELETE FROM library_items WHERE id = ?", (item_id,))
+
+    # Монтажи редактора
+
+    def save_timeline(self, name: str, data: str, timeline_id: int | None = None) -> int:
+        now = _now()
+        with self.conn:
+            if timeline_id is None:
+                cur = self.conn.execute(
+                    "INSERT INTO editor_timelines (name, data, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                    (name, data, now, now),
+                )
+                return int(cur.lastrowid)
+            self.conn.execute(
+                "UPDATE editor_timelines SET name = ?, data = ?, updated_at = ? WHERE id = ?",
+                (name, data, now, timeline_id),
+            )
+            return timeline_id
+
+    def list_timelines(self) -> list[tuple[int, str, str]]:
+        """(id, название, время изменения) — новые сверху."""
+        rows = self.conn.execute(
+            "SELECT id, name, updated_at FROM editor_timelines ORDER BY updated_at DESC, id DESC"
+        ).fetchall()
+        return [(r["id"], r["name"], r["updated_at"]) for r in rows]
+
+    def get_timeline(self, timeline_id: int) -> tuple[str, str] | None:
+        row = self.conn.execute("SELECT name, data FROM editor_timelines WHERE id = ?", (timeline_id,)).fetchone()
+        return (row["name"], row["data"]) if row else None
+
+    def delete_timeline(self, timeline_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM editor_timelines WHERE id = ?", (timeline_id,))
