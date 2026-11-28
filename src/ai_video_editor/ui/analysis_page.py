@@ -40,7 +40,7 @@ from ai_video_editor.core.analysis import (
     analyze_media,
     load_transcript,
 )
-from ai_video_editor.core.clips import ASPECTS, MODES, ClipRequest, ClipsCancelled, render_separate_clips
+from ai_video_editor.core.clips import ASPECTS, MODES, ClipRequest, render_separate_clips
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker

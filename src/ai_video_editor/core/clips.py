@@ -4,8 +4,8 @@
 исходных таймкодов в clip_01.json. Клипы не склеиваются в один ролик.
 
 Рендер делает движок ViralCut (engine.render.render_clip), чтобы не держать второй
-механизм кодирования. Отмена срабатывает между роликами: текущий ffmpeg
-досчитывает свой файл, затем задача останавливается.
+механизм кодирования. Отмена убивает текущий ffmpeg сразу; незавершённый файл
+удаляется, уже готовые клипы остаются нетронутыми.
 """
 from __future__ import annotations
 
@@ -15,16 +15,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from ai_video_editor.core.process import Cancelled
+
 ProgressFn = Callable[[float, str], None]
 
 ASPECTS: tuple[str, ...] = ("9:16", "16:9", "1:1", "4:5")
 # blur — весь исходный кадр с размытым фоном (ничего не теряется); crop — центральный кроп.
 MODES: tuple[str, ...] = ("blur", "crop")
 MIN_CLIP_SECONDS = 1.0
-
-
-class ClipsCancelled(Exception):
-    """Создание роликов остановлено пользователем."""
 
 
 @dataclass(frozen=True)
@@ -70,7 +68,7 @@ def render_separate_clips(
 
     for index, req in enumerate(requests, start=1):
         if cancel is not None and cancel.is_set():
-            raise ClipsCancelled()
+            raise Cancelled()
 
         stem = clip_stem(index)
         out = out_dir / f"{stem}.mp4"
@@ -92,7 +90,11 @@ def render_separate_clips(
                 on_progress=clip_progress,
                 crf=21,
                 preset="veryfast",
+                cancel=cancel,
             )
+        except engine_render.RenderCancelled:
+            partial.unlink(missing_ok=True)
+            raise Cancelled() from None
         except BaseException:
             partial.unlink(missing_ok=True)
             raise

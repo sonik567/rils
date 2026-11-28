@@ -86,11 +86,24 @@ def run_ffmpeg(
     reader = threading.Thread(target=_drain_stderr, daemon=True)
     reader.start()
 
+    finished = threading.Event()
+
+    def _cancel_watch() -> None:
+        # Отдельный поток: ffmpeg может долго молчать, и проверка только внутри цикла
+        # чтения не успевала бы сработать.
+        while not finished.is_set():
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                return
+            finished.wait(0.2)
+
+    canceller = threading.Thread(target=_cancel_watch, daemon=True)
+    canceller.start()
+
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
             if cancel is not None and cancel.is_set():
-                proc.kill()
                 raise Cancelled()
             key, _, value = line.strip().partition("=")
             if key == "out_time_us" and duration and on_progress and value.isdigit():
@@ -99,13 +112,17 @@ def run_ffmpeg(
             elif key == "progress" and value == "end" and on_progress:
                 on_progress(1.0)
     finally:
+        finished.set()
         if proc.poll() is None:
             proc.kill()
         proc.wait()
+        canceller.join(timeout=2)
         reader.join(timeout=5)
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
                 stream.close()
 
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
     if proc.returncode != 0:
         raise ToolError(_short_error("".join(stderr_parts), proc.returncode))

@@ -25,6 +25,10 @@ ASPECTS = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080), "4:5
 _FONTS_LOGGED: List[bool] = []
 
 
+class RenderCancelled(Exception):
+    """Рендер остановлен по запросу пользователя (ffmpeg убит)."""
+
+
 def _log_fonts_dir(fonts_dir: Path) -> None:
     """Один раз пишем в лог, откуда libass берёт шрифты.
 
@@ -298,14 +302,31 @@ def _video_args(encoder: Optional[str], crf: int, preset: str) -> List[str]:
 
 
 def _run_encode(cmd: List[str], duration: float,
-                on_progress: Optional[Callable[[float], None]]
+                on_progress: Optional[Callable[[float], None]],
+                cancel: Optional[threading.Event] = None
                 ) -> Tuple[int, List[str], Optional[str]]:
-    """Запускает ffmpeg, качает прогресс и сторожит зависание."""
+    """Запускает ffmpeg, качает прогресс и сторожит зависание и отмену.
+
+    Отмена проверяется отдельным потоком: даже если ffmpeg молчит, процесс убивается
+    за долю секунды, а не после очередной строки прогресса.
+    """
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             errors="replace", bufsize=1, **subprocess_kwargs())
     assert proc.stdout is not None and proc.stderr is not None
     tail: List[str] = []
     stopped: List[str] = []
+    finished = threading.Event()
+
+    def _cancel_watch() -> None:
+        while not finished.is_set():
+            if cancel is not None and cancel.is_set():
+                stopped.append("отменено пользователем")
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                return
+            finished.wait(0.2)
 
     def _drain() -> None:
         for line in proc.stderr:  # type: ignore[union-attr]
@@ -329,6 +350,8 @@ def _run_encode(cmd: List[str], duration: float,
     timer = threading.Timer(limit, _watchdog)
     timer.daemon = True
     timer.start()
+    canceller = threading.Thread(target=_cancel_watch, daemon=True)
+    canceller.start()
     try:
         for line in proc.stdout:
             line = line.strip()
@@ -340,7 +363,12 @@ def _run_encode(cmd: List[str], duration: float,
                 on_progress(round(max(0.0, min(0.99, done / duration)), 3))
         proc.wait()
     finally:
+        finished.set()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
         timer.cancel()
+        canceller.join(timeout=2)
         reader.join(timeout=2)
         # Закрываем каналы: иначе на пакетной обработке дескрипторы копятся.
         for stream in (proc.stdout, proc.stderr):
@@ -406,8 +434,9 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
                 crop_path: Optional[Dict[str, Any]] = None,
                 pip: Optional[Dict[str, Any]] = None,
                 audio_track: int = 0,
-                spans: Optional[List[Dict[str, float]]] = None) -> Dict[str, Any]:
-    """Рендерит вертикальный клип из окна исходника.
+                spans: Optional[List[Dict[str, float]]] = None,
+                cancel: Optional[threading.Event] = None) -> Dict[str, Any]:
+    """Рендерит вертикальный клип из окна исходника. При cancel бросает RenderCancelled.
 
     spans — план склейки без пауз (analyze.cut_plan): отрезки исходника в
     абсолютных секундах. Если он задан, видео и звук режутся trim/atrim, затем
@@ -537,6 +566,8 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
     with tempfile.TemporaryDirectory(prefix=".render-", dir=out_path.parent) as scratch:
         staged = Path(scratch) / out_path.name
         for attempt, (encoder, path_used) in enumerate(attempts):
+            if cancel is not None and cancel.is_set():
+                raise RenderCancelled()
             if encoder is None and not tried_cpu:
                 if windows_gpu:
                     _announce_cpu_fallback(hw)
@@ -548,7 +579,10 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
             cmd = _compose(_video_args(encoder, crf, preset), filters, staged)
             if os.environ.get("VIRALCUT_DEBUG_RENDER"):
                 print("[render] cmd:", " ".join(cmd), file=sys.stderr, flush=True)
-            code, tail, stop_reason = _run_encode(cmd, duration, on_progress if attempt == 0 else None)
+            code, tail, stop_reason = _run_encode(cmd, duration, on_progress if attempt == 0 else None,
+                                                  cancel)
+            if cancel is not None and cancel.is_set():
+                raise RenderCancelled()
             tail_text = "".join(tail)
             if stop_reason and not (windows_gpu and encoder):
                 break
