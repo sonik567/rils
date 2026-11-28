@@ -1,0 +1,126 @@
+"""Главное окно: навигация слева, страницы справа."""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QStackedWidget,
+    QWidget,
+)
+
+from ai_video_editor.core.encoders import load_or_detect
+from ai_video_editor.ui.analysis_page import AnalysisPage
+from ai_video_editor.ui.context import AppContext
+from ai_video_editor.ui.home_page import HomePage
+from ai_video_editor.ui.project_page import ProjectPage
+from ai_video_editor.ui.settings_page import SettingsPage
+from ai_video_editor.ui.workers import TaskWorker
+
+# (название, ключ страницы или None, этап, в котором появится)
+NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
+    ("Главная", "home", ""),
+    ("Создание видео", "project", ""),
+    ("AI Монтаж", "analysis", ""),
+    ("Редактор", None, "этап 4"),
+    ("Библиотека", None, "этап 3"),
+    ("Настройки", "settings", ""),
+)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, ctx: AppContext) -> None:
+        super().__init__()
+        self.ctx = ctx
+        self._encoder_worker: TaskWorker | None = None
+        self.setWindowTitle("AI Video Editor")
+        self.resize(1280, 800)
+
+        self.nav = QListWidget()
+        self.nav.setObjectName("nav")
+        self.nav.setFixedWidth(200)
+        self.stack = QStackedWidget()
+
+        self.home = HomePage(ctx)
+        self.project = ProjectPage(ctx)
+        self.analysis = AnalysisPage(ctx)
+        self.settings = SettingsPage(ctx, on_recheck=self.start_encoder_check)
+        self._pages: dict[str, QWidget] = {
+            "home": self.home,
+            "project": self.project,
+            "analysis": self.analysis,
+            "settings": self.settings,
+        }
+        for page in self._pages.values():
+            self.stack.addWidget(page)
+
+        for title, key, stage in NAV_ITEMS:
+            label = f"{title}  ({stage})" if stage else title
+            item = QListWidgetItem(label)
+            if key is None:
+                item.setFlags(Qt.ItemFlag.NoItemFlags)  # раздел ещё не реализован, поэтому не кликается
+            else:
+                item.setData(Qt.ItemDataRole.UserRole, key)
+            self.nav.addItem(item)
+        self.nav.currentItemChanged.connect(self._on_nav)
+
+        self.home.project_opened.connect(self.open_project)
+        self.project.back_requested.connect(lambda: self._select("home"))
+        self.analysis.timeline_changed.connect(self.project.reload_timeline)
+
+        container = QWidget()
+        layout = QHBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.nav)
+        layout.addWidget(self.stack, 1)
+        self.setCentralWidget(container)
+
+        self.statusBar().showMessage("Проверка энкодеров…")
+        self.start_encoder_check()
+        self._select("home")
+
+    def _select(self, key: str) -> None:
+        for i in range(self.nav.count()):
+            if self.nav.item(i).data(Qt.ItemDataRole.UserRole) == key:
+                self.nav.setCurrentRow(i)
+                return
+
+    def _on_nav(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
+        if current is None:
+            return
+        key = current.data(Qt.ItemDataRole.UserRole)
+        if key in self._pages:
+            self.stack.setCurrentWidget(self._pages[key])
+
+    def open_project(self, project_id: int) -> None:
+        self.project.set_project(project_id)
+        self.analysis.set_project(project_id)
+        self._select("project")
+
+    def start_encoder_check(self, force: bool = False) -> None:
+        if not self.ctx.ffmpeg:
+            self.ctx.encoder_checks = []
+            self.encoders_changed()
+            return
+        self.ctx.encoder_checks = None
+        self.encoders_changed()
+        ffmpeg = self.ctx.ffmpeg
+        cache = self.ctx.encoder_cache
+
+        worker = TaskWorker(lambda _report, _cancel: load_or_detect(ffmpeg, cache, force=force), self)
+        worker.succeeded.connect(self._on_encoders_ready)
+        worker.failed.connect(lambda msg: self.statusBar().showMessage(f"Проверка энкодеров не удалась: {msg}"))
+        self._encoder_worker = worker
+        worker.start()
+
+    def _on_encoders_ready(self, checks: object) -> None:
+        self.ctx.encoder_checks = list(checks)  # type: ignore[arg-type]
+        self.encoders_changed()
+        self.statusBar().showMessage("Энкодеры проверены")
+
+    def encoders_changed(self) -> None:
+        self.project.refresh_encoders()
+        self.settings.refresh_encoders()

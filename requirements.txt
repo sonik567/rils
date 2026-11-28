@@ -1,0 +1,13 @@
+# Интерфейс
+PySide6>=6.7,<7
+
+# Движок ViralCut: распознавание речи, поиск моментов, кадрирование, загрузка (версии как в проекте-источнике)
+faster-whisper>=1.2.1
+av==15.1.0
+opencv-python-headless>=4.9
+numpy>=1.24
+imageio-ffmpeg>=0.5.1
+Pillow>=10.0
+fonttools>=4.50
+yt-dlp>=2026.10.26
+bgutil-ytdlp-pot-provider>=2.0.2

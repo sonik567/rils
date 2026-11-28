@@ -1,0 +1,259 @@
+"""SQLite: проекты, материалы, фрагменты таймлайна и настройки приложения.
+
+Каждая запись сразу фиксируется в базе (autocommit через `with conn`),
+поэтому состояние проекта сохраняется при каждом действии, а не по таймеру.
+Работа с базой идёт только из главного потока.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ai_video_editor.core.export import ExportSettings
+from ai_video_editor.core.media import MediaInfo
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE projects (
+    id              INTEGER PRIMARY KEY,
+    name            TEXT NOT NULL,
+    folder          TEXT NOT NULL,
+    export_settings TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE TABLE media (
+    id          INTEGER PRIMARY KEY,
+    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    duration    REAL NOT NULL,
+    width       INTEGER NOT NULL DEFAULT 0,
+    height      INTEGER NOT NULL DEFAULT 0,
+    fps         REAL NOT NULL DEFAULT 0,
+    has_audio   INTEGER NOT NULL DEFAULT 0,
+    codec       TEXT NOT NULL DEFAULT '',
+    thumb_path  TEXT,
+    added_at    TEXT NOT NULL,
+    UNIQUE (project_id, path)
+);
+CREATE TABLE clips (
+    id          INTEGER PRIMARY KEY,
+    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    media_id    INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,
+    in_point    REAL NOT NULL,
+    out_point   REAL NOT NULL
+);
+CREATE TABLE settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass(frozen=True)
+class Project:
+    id: int
+    name: str
+    folder: str
+    export_settings: ExportSettings
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class MediaRow:
+    id: int
+    info: MediaInfo
+    thumb_path: str | None
+
+
+@dataclass(frozen=True)
+class ClipRow:
+    id: int
+    media_id: int
+    position: int
+    in_point: float
+    out_point: float
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.conn = sqlite3.connect(self.path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.execute("PRAGMA journal_mode = WAL")
+        self._migrate()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def _migrate(self) -> None:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            with self.conn:
+                self.conn.executescript("BEGIN;" + _SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;")
+        elif version > SCHEMA_VERSION:
+            raise RuntimeError("База создана более новой версией приложения")
+
+    # Настройки приложения
+
+    def get_setting(self, key: str, default: object = None) -> object:
+        row = self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return default
+        return json.loads(row["value"])
+
+    def set_setting(self, key: str, value: object) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+
+    # Проекты
+
+    def create_project(self, name: str, folder: str) -> int:
+        now = _now()
+        settings = ExportSettings().to_dict()
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO projects (name, folder, export_settings, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (name, folder, json.dumps(settings), now, now),
+            )
+        return int(cur.lastrowid)
+
+    def list_projects(self) -> list[Project]:
+        rows = self.conn.execute("SELECT * FROM projects ORDER BY updated_at DESC, id DESC").fetchall()
+        return [self._project(r) for r in rows]
+
+    def get_project(self, project_id: int) -> Project | None:
+        row = self.conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        return self._project(row) if row else None
+
+    def _project(self, row: sqlite3.Row) -> Project:
+        return Project(
+            id=row["id"],
+            name=row["name"],
+            folder=row["folder"],
+            export_settings=ExportSettings.from_dict(json.loads(row["export_settings"] or "{}")),
+            updated_at=row["updated_at"],
+        )
+
+    def rename_project(self, project_id: int, name: str) -> None:
+        self._touch_project(project_id, "name = ?", (name,))
+
+    def set_project_folder(self, project_id: int, folder: str) -> None:
+        self._touch_project(project_id, "folder = ?", (folder,))
+
+    def set_export_settings(self, project_id: int, settings: ExportSettings) -> None:
+        self._touch_project(project_id, "export_settings = ?", (json.dumps(settings.to_dict()),))
+
+    def delete_project(self, project_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+
+    def _touch_project(self, project_id: int, assignment: str, params: tuple) -> None:
+        with self.conn:
+            self.conn.execute(
+                f"UPDATE projects SET {assignment}, updated_at = ? WHERE id = ?",
+                (*params, _now(), project_id),
+            )
+
+    # Материалы
+
+    def add_media(self, project_id: int, info: MediaInfo, thumb_path: str | None) -> int | None:
+        """Возвращает id новой записи или None, если такой файл уже в проекте."""
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO media "
+                "(project_id, path, kind, duration, width, height, fps, has_audio, codec, thumb_path, added_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    project_id, info.path, info.kind, info.duration, info.width, info.height,
+                    info.fps, int(info.has_audio), info.codec, thumb_path, _now(),
+                ),
+            )  # fmt: skip
+        if cur.rowcount == 0:
+            return None
+        self._touch_project(project_id, "name = name", ())
+        return int(cur.lastrowid)
+
+    def list_media(self, project_id: int) -> list[MediaRow]:
+        rows = self.conn.execute(
+            "SELECT * FROM media WHERE project_id = ? ORDER BY added_at, id", (project_id,)
+        ).fetchall()
+        return [
+            MediaRow(
+                id=r["id"],
+                info=MediaInfo(
+                    path=r["path"],
+                    kind=r["kind"],
+                    duration=r["duration"],
+                    width=r["width"],
+                    height=r["height"],
+                    fps=r["fps"],
+                    has_audio=bool(r["has_audio"]),
+                    codec=r["codec"],
+                ),
+                thumb_path=r["thumb_path"],
+            )
+            for r in rows
+        ]
+
+    def remove_media(self, media_id: int) -> None:
+        """Удаляет материал и все его фрагменты в таймлайне (через ON DELETE CASCADE)."""
+        with self.conn:
+            self.conn.execute("DELETE FROM media WHERE id = ?", (media_id,))
+
+    # Таймлайн
+
+    def list_clips(self, project_id: int) -> list[ClipRow]:
+        rows = self.conn.execute(
+            "SELECT * FROM clips WHERE project_id = ? ORDER BY position, id", (project_id,)
+        ).fetchall()
+        return [
+            ClipRow(r["id"], r["media_id"], r["position"], r["in_point"], r["out_point"]) for r in rows
+        ]
+
+    def add_clip(self, project_id: int, media_id: int, in_point: float, out_point: float) -> int:
+        with self.conn:
+            pos = self.conn.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM clips WHERE project_id = ?", (project_id,)
+            ).fetchone()[0]
+            cur = self.conn.execute(
+                "INSERT INTO clips (project_id, media_id, position, in_point, out_point) VALUES (?, ?, ?, ?, ?)",
+                (project_id, media_id, pos, in_point, out_point),
+            )
+        self._touch_project(project_id, "name = name", ())
+        return int(cur.lastrowid)
+
+    def update_clip_range(self, clip_id: int, in_point: float, out_point: float) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE clips SET in_point = ?, out_point = ? WHERE id = ?", (in_point, out_point, clip_id))
+
+    def remove_clip(self, clip_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM clips WHERE id = ?", (clip_id,))
+
+    def move_clip(self, project_id: int, clip_id: int, step: int) -> None:
+        """Меняет местами фрагмент с соседним (step = -1 или +1)."""
+        clips = self.list_clips(project_id)
+        index = next((i for i, c in enumerate(clips) if c.id == clip_id), None)
+        if index is None or not 0 <= index + step < len(clips):
+            return
+        other = clips[index + step]
+        current = clips[index]
+        with self.conn:
+            self.conn.execute("UPDATE clips SET position = ? WHERE id = ?", (other.position, current.id))
+            self.conn.execute("UPDATE clips SET position = ? WHERE id = ?", (current.position, other.id))
