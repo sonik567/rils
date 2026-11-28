@@ -15,7 +15,7 @@ from pathlib import Path
 from ai_video_editor.core.export import ExportSettings
 from ai_video_editor.core.media import MediaInfo
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE projects (
@@ -88,6 +88,24 @@ CREATE TABLE editor_timelines (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL,
     data        TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+"""
+
+# Версия 4: история публикаций в YouTube и TikTok.
+_PUBLISH_SCHEMA = """
+CREATE TABLE publications (
+    id          INTEGER PRIMARY KEY,
+    platform    TEXT NOT NULL,
+    file_path   TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    privacy     TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    remote_id   TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT '',
+    attempts    INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
@@ -168,19 +186,24 @@ class Database:
         if version == 0:
             with self.conn:
                 self.conn.executescript(
-                    "BEGIN;" + _SCHEMA + _LIBRARY_SCHEMA + _EDITOR_SCHEMA
+                    "BEGIN;" + _SCHEMA + _LIBRARY_SCHEMA + _EDITOR_SCHEMA + _PUBLISH_SCHEMA
                     + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
                 )
         elif version == 1:
             with self.conn:
                 self.conn.executescript(
-                    "BEGIN;" + _LIBRARY_SCHEMA + _EDITOR_SCHEMA
+                    "BEGIN;" + _LIBRARY_SCHEMA + _EDITOR_SCHEMA + _PUBLISH_SCHEMA
                     + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
                 )
         elif version == 2:
             with self.conn:
                 self.conn.executescript(
-                    "BEGIN;" + _EDITOR_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                    "BEGIN;" + _EDITOR_SCHEMA + _PUBLISH_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                )
+        elif version == 3:
+            with self.conn:
+                self.conn.executescript(
+                    "BEGIN;" + _PUBLISH_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
                 )
         elif version > SCHEMA_VERSION:
             raise RuntimeError("База создана более новой версией приложения")
@@ -488,3 +511,37 @@ class Database:
     def delete_timeline(self, timeline_id: int) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM editor_timelines WHERE id = ?", (timeline_id,))
+
+    # История публикаций
+
+    def add_publication(self, platform: str, file_path: str, title: str, description: str, privacy: str) -> int:
+        now = _now()
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO publications (platform, file_path, title, description, privacy, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)",
+                (platform, file_path, title, description, privacy, now, now),
+            )
+        return int(cur.lastrowid)
+
+    def update_publication(self, publication_id: int, **fields: object) -> None:
+        allowed = {"status", "remote_id", "error", "attempts", "privacy", "title", "description"}
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"Нельзя менять поля: {sorted(unknown)}")
+        if not fields:
+            return
+        assignments = ", ".join(f"{k} = ?" for k in fields)
+        with self.conn:
+            self.conn.execute(
+                f"UPDATE publications SET {assignments}, updated_at = ? WHERE id = ?",
+                (*fields.values(), _now(), publication_id),
+            )
+
+    def list_publications(self, limit: int = 200) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM publications ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)
+        ).fetchall()
+
+    def get_publication(self, publication_id: int) -> sqlite3.Row | None:
+        return self.conn.execute("SELECT * FROM publications WHERE id = ?", (publication_id,)).fetchone()

@@ -22,6 +22,7 @@ from ai_video_editor.ui.home_page import HomePage
 from ai_video_editor.ui.library_page import LibraryPage
 from ai_video_editor.ui.live_page import LivePage
 from ai_video_editor.ui.project_page import ProjectPage
+from ai_video_editor.ui.publish_page import PublishPage
 from ai_video_editor.ui.settings_page import SettingsPage
 from ai_video_editor.ui.split_page import SplitPage
 from ai_video_editor.ui.workers import TaskWorker
@@ -34,6 +35,7 @@ NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
     ("Редактор", "editor", ""),
     ("Split Screen", "split", ""),
     ("Live-запись", "live", ""),
+    ("Публикация", "publish", ""),
     ("Библиотека", "library", ""),
     ("Настройки", "settings", ""),
 )
@@ -59,6 +61,7 @@ class MainWindow(QMainWindow):
         self.editor = EditorPage(ctx)
         self.split = SplitPage(ctx)
         self.live = LivePage(ctx)
+        self.publish = PublishPage(ctx)
         self.settings = SettingsPage(ctx, on_recheck=self.start_encoder_check)
         self._pages: dict[str, QWidget] = {
             "home": self.home,
@@ -68,6 +71,7 @@ class MainWindow(QMainWindow):
             "editor": self.editor,
             "split": self.split,
             "live": self.live,
+            "publish": self.publish,
             "settings": self.settings,
         }
         for page in self._pages.values():
@@ -124,6 +128,10 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self._pages[key])
             if key == "library":
                 self.library.refresh()
+            if key == "publish":
+                self.publish.refresh_clips()
+                self.publish.refresh_accounts()
+                self.publish.refresh_history()
             if key == "split":
                 self.split.refresh_sources()
             if key == "editor":
@@ -173,6 +181,7 @@ class MainWindow(QMainWindow):
         self.editor.shutdown()
         self.split.shutdown()
         self.live.shutdown()
+        self.publish.shutdown()
         for worker in (self._encoder_worker, self.project._import_worker, self.project._download_worker,
                        self.project._export_worker):
             if worker is not None:
