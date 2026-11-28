@@ -20,6 +20,7 @@ from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.editor_page import EditorPage
 from ai_video_editor.ui.home_page import HomePage
 from ai_video_editor.ui.library_page import LibraryPage
+from ai_video_editor.ui.live_page import LivePage
 from ai_video_editor.ui.project_page import ProjectPage
 from ai_video_editor.ui.settings_page import SettingsPage
 from ai_video_editor.ui.split_page import SplitPage
@@ -32,6 +33,7 @@ NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
     ("AI Монтаж", "analysis", ""),
     ("Редактор", "editor", ""),
     ("Split Screen", "split", ""),
+    ("Live-запись", "live", ""),
     ("Библиотека", "library", ""),
     ("Настройки", "settings", ""),
 )
@@ -56,6 +58,7 @@ class MainWindow(QMainWindow):
         self.library = LibraryPage(ctx)
         self.editor = EditorPage(ctx)
         self.split = SplitPage(ctx)
+        self.live = LivePage(ctx)
         self.settings = SettingsPage(ctx, on_recheck=self.start_encoder_check)
         self._pages: dict[str, QWidget] = {
             "home": self.home,
@@ -64,6 +67,7 @@ class MainWindow(QMainWindow):
             "library": self.library,
             "editor": self.editor,
             "split": self.split,
+            "live": self.live,
             "settings": self.settings,
         }
         for page in self._pages.values():
@@ -168,6 +172,7 @@ class MainWindow(QMainWindow):
         self.settings.resources.shutdown()
         self.editor.shutdown()
         self.split.shutdown()
+        self.live.shutdown()
         for worker in (self._encoder_worker, self.project._import_worker, self.project._download_worker,
                        self.project._export_worker):
             if worker is not None:
