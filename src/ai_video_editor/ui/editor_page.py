@@ -30,13 +30,44 @@ from PySide6.QtWidgets import (
 from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDES, ExportSettings, export
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.core.media import MediaError, probe
+from ai_video_editor.app_platform.paths import cache_dir
+from ai_video_editor.core.clips import render_subtitled
 from ai_video_editor.core.resources import limited
+from ai_video_editor.core.silence import cut_items_for_item
+from ai_video_editor.core.timeline_subtitles import timeline_words
+from ai_video_editor.ui.subtitle_panel import SubtitlePanel
 from ai_video_editor.core.timeline import Timeline, TimelineError, TimelineItem
 from ai_video_editor.storage.db import LibraryItem
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
 
 NEW_TIMELINE = -1
+FRAMING_TITLES = (
+    ("center", "Центр кадра"),
+    ("left", "Слева"),
+    ("right", "Справа"),
+    ("top", "Сверху"),
+    ("bottom", "Снизу"),
+    ("face", "По лицу (авто)"),
+)
+
+
+def _face_crop_paths(timeline, aspect: str, report, cancel) -> dict[int, dict]:
+    """Кривые отслеживания лица для фрагментов с режимом «По лицу». Без лица кадр остаётся по центру."""
+    from ai_video_editor.engine.reframe import build_crop_path
+
+    paths: dict[int, dict] = {}
+    targets = [(i, it) for i, it in enumerate(timeline.items) if it.framing == "face" and it.kind == "video"]
+    for n, (index, item) in enumerate(targets, start=1):
+        if cancel is not None and cancel.is_set():
+            from ai_video_editor.core.process import Cancelled
+
+            raise Cancelled()
+        report(0.02 + 0.1 * n / max(1, len(targets)), f"Поиск лица: фрагмент {index + 1}")
+        crop = build_crop_path(Path(item.path), item.start, item.end, aspect=aspect)
+        if crop:
+            paths[index] = crop
+    return paths
 
 
 def _default_output_folder() -> str:
@@ -52,6 +83,8 @@ class EditorPage(QWidget):
         self.timeline_id: int | None = None
         self._dirty = False
         self._export_worker: TaskWorker | None = None
+        self._silence_worker: TaskWorker | None = None
+        self._refreshing = False
         self._playing = False
         self._play_index = 0
         self._pending_seek_ms: int | None = None
@@ -126,9 +159,16 @@ class EditorPage(QWidget):
         self.set_end_btn.clicked.connect(self.set_end_at_playhead)
         self.split_btn = QPushButton("Разрезать в курсоре")
         self.split_btn.clicked.connect(self.split_at_playhead)
+        self.cut_silence_btn = QPushButton("Убрать паузы из фрагмента")
+        self.cut_silence_btn.clicked.connect(self.remove_pauses)
         self.delete_item_btn = QPushButton("Удалить фрагмент")
         self.delete_item_btn.setObjectName("danger")
         self.delete_item_btn.clicked.connect(self.delete_selected)
+        self.framing = QComboBox()
+        for key, title in FRAMING_TITLES:
+            self.framing.addItem(title, key)
+        self.framing.currentIndexChanged.connect(self._on_framing_changed)
+        self.framing_label = QLabel("Кадр:")
         self.up_btn = QPushButton("Выше")
         self.up_btn.clicked.connect(lambda: self.move_selected(-1))
         self.down_btn = QPushButton("Ниже")
@@ -138,8 +178,11 @@ class EditorPage(QWidget):
         edit_grid.addWidget(self.set_end_btn, 0, 1)
         edit_grid.addWidget(self.split_btn, 1, 0)
         edit_grid.addWidget(self.delete_item_btn, 1, 1)
-        edit_grid.addWidget(self.up_btn, 2, 0)
-        edit_grid.addWidget(self.down_btn, 2, 1)
+        edit_grid.addWidget(self.cut_silence_btn, 2, 0)
+        edit_grid.addWidget(self.up_btn, 2, 1)
+        edit_grid.addWidget(self.down_btn, 3, 0)
+        edit_grid.addWidget(self.framing_label, 3, 1)
+        edit_grid.addWidget(self.framing, 4, 0, 1, 2)
         right = QVBoxLayout()
         right.addWidget(QLabel("Фрагменты (двойной клик — к началу)"))
         right.addWidget(self.items, 1)
@@ -189,6 +232,7 @@ class EditorPage(QWidget):
         export_grid.addWidget(QLabel("Папка"), 2, 0)
         export_grid.addWidget(self.folder_edit, 2, 1, 1, 2)
         export_grid.addWidget(self.folder_btn, 2, 3)
+        self.subtitle_panel = SubtitlePanel()
         export_row = QHBoxLayout()
         export_row.addWidget(self.export_btn)
         export_row.addWidget(self.cancel_btn)
@@ -211,6 +255,7 @@ class EditorPage(QWidget):
         layout.addLayout(top)
         layout.addLayout(body, 1)
         layout.addLayout(export_grid)
+        layout.addWidget(self.subtitle_panel)
         layout.addLayout(export_row)
         layout.addWidget(self.export_status)
 
@@ -355,10 +400,26 @@ class EditorPage(QWidget):
         row = self.items.currentRow()
         return row if 0 <= row < len(self.timeline.items) else None
 
+    def _on_framing_changed(self, _index: int) -> None:
+        index = self._selected()
+        if index is None or self._refreshing:
+            return
+        value = self.framing.currentData()
+        if value is not None and self.timeline.items[index].framing != value:
+            self.timeline.items[index].framing = value
+            self._mark_dirty()
+
     def _update_buttons(self) -> None:
         index = self._selected()
         has = index is not None
-        for btn in (self.set_start_btn, self.set_end_btn, self.delete_item_btn):
+        self._refreshing = True
+        try:
+            if has:
+                self.framing.setCurrentIndex(max(0, self.framing.findData(self.timeline.items[index].framing)))
+        finally:
+            self._refreshing = False
+        self.framing.setEnabled(has and self.timeline.items[index].kind == "video")
+        for btn in (self.set_start_btn, self.set_end_btn, self.delete_item_btn, self.cut_silence_btn):
             btn.setEnabled(has)
         self.up_btn.setEnabled(has and index > 0)
         self.down_btn.setEnabled(has and index < len(self.timeline.items) - 1)
@@ -422,6 +483,46 @@ class EditorPage(QWidget):
         self.timeline.delete(index)
         self._mark_dirty()
         self._refresh_items(select=min(index, len(self.timeline.items) - 1))
+
+    def remove_pauses(self) -> None:
+        """Заменяет выбранный фрагмент речевыми частями. Паузы короче 0.6 с остаются внутри фразы."""
+        index = self._selected()
+        if index is None or self._silence_worker is not None:
+            return
+        item = self.timeline.items[index]
+        if item.kind != "video":
+            QMessageBox.information(self, "Паузы", "Паузы удаляются только из видео.")
+            return
+        ffmpeg = self.ctx.ffmpeg
+        if not ffmpeg:
+            QMessageBox.warning(self, "Паузы", "Не найден ffmpeg.")
+            return
+        cache_root = cache_dir() / "analysis"
+
+        def job(report, cancel):
+            report(0.1, "Поиск пауз")
+            return cut_items_for_item(item, ffmpeg, cache_root, cancel=cancel)
+
+        worker = TaskWorker(limited(self.ctx.governor, job), self)
+        worker.succeeded.connect(lambda result: self._on_pauses_cut(index, result))
+        worker.failed.connect(lambda msg: (QMessageBox.warning(self, "Паузы", msg), self._refresh_items(select=index)))
+        worker.finished.connect(lambda: setattr(self, "_silence_worker", None))
+        self._silence_worker = worker
+        self.total_label.setText("Ищем паузы…")
+        worker.start()
+
+    def _on_pauses_cut(self, index: int, result: object) -> None:
+        items, source = result  # type: ignore[misc]
+        if not items:
+            QMessageBox.information(self, "Паузы", "Речь в этом фрагменте не найдена.")
+            self._refresh_items(select=index)
+            return
+        self.timeline.replace(index, items)
+        self._mark_dirty()
+        self.export_status.setText(
+            f"Паузы убраны: {len(items)} речевых частей (источник: {'транскрипт' if source == 'transcript' else 'поиск тишины'})."
+        )
+        self._refresh_items(select=index)
 
     def move_selected(self, step: int) -> None:
         index = self._selected()
@@ -556,13 +657,35 @@ class EditorPage(QWidget):
             QMessageBox.warning(self, "Экспорт", f"Папка не существует:\n{folder}")
             return
         output = self._output_path()
-        segments = self.timeline.to_segments()
         ffmpeg, ffprobe = self.ctx.ffmpeg, self.ctx.ffprobe
 
+        style = self.subtitle_panel.style()
+        threads = self.ctx.governor.threads()
+        duration = self.timeline.duration
+        cache_root = cache_dir() / "analysis"
+        timeline_snapshot = Timeline.from_json(self.timeline.to_json())
+
         def job(report, cancel):
-            return export(segments, settings, encoder, output, ffmpeg,
-                          on_progress=lambda fraction: report(fraction, "Экспорт"), cancel=cancel,
-                          threads=self.ctx.governor.threads())
+            crop_paths = _face_crop_paths(timeline_snapshot, settings.aspect, report, cancel)
+            segments = timeline_snapshot.to_segments(crop_paths)
+            if not style.enabled:
+                return export(segments, settings, encoder, output, ffmpeg,
+                              on_progress=lambda fraction: report(fraction, "Экспорт"), cancel=cancel,
+                              threads=threads)
+            # Сначала монтаж без субтитров, затем речь вшивается на его шкале времени.
+            plain = output.with_name(f"{output.stem}.plain.mp4")
+            try:
+                export(segments, settings, encoder, plain, ffmpeg,
+                       on_progress=lambda fraction: report(fraction * 0.5, "Монтаж"), cancel=cancel,
+                       threads=threads)
+                words, _missing = timeline_words(timeline_snapshot, cache_root, ensure=True,
+                                                 report=report, cancel=cancel)
+                return render_subtitled(plain, duration, words, output, aspect=settings.aspect,
+                                        subtitles=style,
+                                        on_progress=lambda fraction: report(0.5 + fraction * 0.5, "Субтитры"),
+                                        cancel=cancel)
+            finally:
+                plain.unlink(missing_ok=True)
 
         worker = TaskWorker(limited(self.ctx.governor, job), self)
         worker.progress.connect(lambda fraction, _t: self.export_progress.setValue(int(fraction * 100)))

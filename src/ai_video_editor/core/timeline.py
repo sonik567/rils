@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field
 
-from ai_video_editor.core.export import Segment
+from ai_video_editor.core.export import FOCUS_OPTIONS, Segment
 
 MIN_SEGMENT = 0.1  # секунд; короче фрагмент не получается
 
@@ -27,12 +27,16 @@ class TimelineItem:
     has_audio: bool = False
     name: str = ""
     source_duration: float = 0.0  # длина исходного файла, нужна для проверки границ
+    # center | left | right | top | bottom | face (отслеживание лица при экспорте)
+    framing: str = "center"
 
     @property
     def length(self) -> float:
         return self.end - self.start
 
     def validate(self) -> None:
+        if self.framing not in FOCUS_OPTIONS + ("face",):
+            raise TimelineError(f"Неизвестное кадрирование: {self.framing}")
         if self.start < 0:
             raise TimelineError("Начало фрагмента не может быть отрицательным")
         if self.source_duration and self.end > self.source_duration + 1e-6:
@@ -73,11 +77,15 @@ class Timeline:
             acc += item.length
         return None
 
-    def to_segments(self) -> list[Segment]:
-        return [
-            Segment(path=item.path, kind=item.kind, start=item.start, end=item.end, has_audio=item.has_audio)
-            for item in self.items
-        ]
+    def to_segments(self, crop_paths: dict[int, dict] | None = None) -> list[Segment]:
+        """crop_paths: кривые отслеживания лица по индексу фрагмента (для framing == face)."""
+        crop_paths = crop_paths or {}
+        out: list[Segment] = []
+        for index, item in enumerate(self.items):
+            focus = "center" if item.framing == "face" else item.framing
+            out.append(Segment(path=item.path, kind=item.kind, start=item.start, end=item.end,
+                               has_audio=item.has_audio, focus=focus, crop_path=crop_paths.get(index)))
+        return out
 
     # Правка
 
@@ -105,6 +113,13 @@ class Timeline:
         right = TimelineItem(item.path, item.kind, cut, item.end, item.has_audio, item.name, item.source_duration)
         self.items[index:index + 1] = [left, right]
         return index, index + 1
+
+    def replace(self, index: int, items: list["TimelineItem"]) -> None:
+        """Заменяет один фрагмент несколькими (например, после удаления пауз)."""
+        self._check_index(index)
+        for item in items:
+            item.validate()
+        self.items[index:index + 1] = items
 
     def delete(self, index: int) -> None:
         self._check_index(index)

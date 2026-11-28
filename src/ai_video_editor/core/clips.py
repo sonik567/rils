@@ -249,3 +249,35 @@ def render_subtitle_preview(
         raise
     partial.replace(out_path)
     return out_path
+
+
+def render_subtitled(
+    source: Path,
+    duration: float,
+    words: Sequence[dict],
+    out: Path,
+    *,
+    aspect: str,
+    subtitles: SubtitleStyle,
+    on_progress: Optional[ProgressFn] = None,
+    cancel: Optional[threading.Event] = None,
+) -> Path:
+    """Вшивает субтитры в готовый файл. words — слова на шкале этого файла (секунды от нуля).
+
+    Тот же путь, что у роликов: ASS, если сборка ffmpeg его поддерживает, иначе наложение Pillow.
+    """
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _validate([ClipRequest(0.0, duration)], aspect, "blur", subtitles)
+    req = ClipRequest(0.0, duration, words=tuple(words))
+    plan = subtitle_plan(req, duration, subtitles)
+    partial = out.with_name(f"{out.stem}.partial{out.suffix}")
+    try:
+        _render_clip_file(source, req, partial, end=duration, aspect=aspect, mode="blur", plan=plan,
+                          subtitles=subtitles, stem=out.stem, out_dir=out.parent,
+                          on_progress=on_progress, cancel=cancel)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    partial.replace(out)
+    return out

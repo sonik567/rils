@@ -176,7 +176,11 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA journal_mode = WAL")
-        self._migrate()
+        try:
+            self._migrate()
+        except BaseException:
+            self.conn.close()  # не оставляем открытое соединение, если база не подходит
+            raise
 
     def close(self) -> None:
         self.conn.close()

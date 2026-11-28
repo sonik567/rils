@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Sequence
 
@@ -59,6 +59,10 @@ class Segment:
     start: float
     end: float
     has_audio: bool = False
+    # Положение кадра при обрезке до формата: center, left, right, top, bottom.
+    focus: str = "center"
+    # Кривая отслеживания лица (engine.reframe.build_crop_path). Если задана, имеет приоритет над focus.
+    crop_path: dict | None = field(default=None, compare=False)
 
     @property
     def length(self) -> float:
@@ -90,6 +94,22 @@ def estimate_size_bytes(duration: float, settings: ExportSettings) -> int:
     return int(total_bps * duration / 8)
 
 
+FOCUS_OPTIONS = ("center", "left", "right", "top", "bottom")
+
+
+def _focus_crop(focus: str) -> tuple[str, str]:
+    """Положение обрезки. Лишняя часть кадра отрезается по той оси, где она есть."""
+    if focus == "left":
+        return "0", "(in_h-out_h)/2"
+    if focus == "right":
+        return "in_w-out_w", "(in_h-out_h)/2"
+    if focus == "top":
+        return "(in_w-out_w)/2", "0"
+    if focus == "bottom":
+        return "(in_w-out_w)/2", "in_h-out_h"
+    return "(in_w-out_w)/2", "(in_h-out_h)/2"
+
+
 def build_args(
     segments: Sequence[Segment],
     settings: ExportSettings,
@@ -114,11 +134,28 @@ def build_args(
         else:
             args += ["-ss", f"{seg.start:.3f}", "-t", f"{length:.3f}", "-i", seg.path]
 
-        graph.append(
-            f"[{i}:v]setpts=PTS-STARTPTS,"
-            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},setsar=1,fps={settings.fps},format=yuv420p[v{i}]"
-        )
+        if seg.kind == "video" and seg.crop_path:
+            from ai_video_editor.engine.reframe import crop_expressions
+
+            x_expr, y_expr = crop_expressions(seg.crop_path)
+            graph.append(
+                f"[{i}:v]setpts=PTS-STARTPTS,"
+                f"crop={int(seg.crop_path['crop_w'])}:{int(seg.crop_path['crop_h'])}:'{x_expr}':'{y_expr}',"
+                f"scale={width}:{height},setsar=1,fps={settings.fps},format=yuv420p[v{i}]"
+            )
+        elif seg.focus != "center" and seg.kind == "video":
+            x_expr, y_expr = _focus_crop(seg.focus)
+            graph.append(
+                f"[{i}:v]setpts=PTS-STARTPTS,"
+                f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height}:{x_expr}:{y_expr},setsar=1,fps={settings.fps},format=yuv420p[v{i}]"
+            )
+        else:
+            graph.append(
+                f"[{i}:v]setpts=PTS-STARTPTS,"
+                f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},setsar=1,fps={settings.fps},format=yuv420p[v{i}]"
+            )
         if seg.kind == "video" and seg.has_audio:
             graph.append(
                 f"[{i}:a]asetpts=PTS-STARTPTS,aresample={AUDIO_RATE},"
