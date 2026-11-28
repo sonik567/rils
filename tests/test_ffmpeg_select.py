@@ -61,10 +61,11 @@ class ChooseTests(unittest.TestCase):
 
 @requires_ffmpeg
 class RealBuildTests(FixtureCase):
-    def test_system_ffmpeg_in_this_environment_has_ass(self):
-        ffmpeg = shutil.which("ffmpeg")
-        self.assertIsNotNone(ffmpeg)
-        self.assertTrue(sel.supports_ass(ffmpeg))
+    def test_choice_agrees_with_capability_probe(self):
+        # Зависит от машины: где libass есть, выбор его берёт; где нет, выбор честно говорит об этом.
+        choice = sel.choose()
+        self.assertIsNotNone(choice)
+        self.assertEqual(choice.has_ass, sel.supports_ass(choice.path))
 
 
 class ClipGuardTests(FixtureCase):
@@ -104,6 +105,8 @@ class SystemCopiesTests(unittest.TestCase):
             for folder in (first, second):
                 (Path(folder) / "ffmpeg").write_text("x", encoding="utf-8")
             path = os.pathsep.join([first, second, first])
-            with mock.patch.dict(os.environ, {"PATH": path}):
+            # Системные папки Homebrew не должны влиять на проверку PATH.
+            with mock.patch.dict(os.environ, {"PATH": path}), \
+                 mock.patch("ai_video_editor.app_platform.binaries._MACOS_EXTRA_DIRS", ()):
                 found = sel.system_candidates("ffmpeg")
         self.assertEqual(found, [str(Path(first) / "ffmpeg"), str(Path(second) / "ffmpeg")])

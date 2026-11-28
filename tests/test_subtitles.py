@@ -20,6 +20,13 @@ from ai_video_editor.core.clips import ClipRequest, render_separate_clips, rende
 from ai_video_editor.core.process import Cancelled, run_capture  # noqa: E402
 from tests.support import FFMPEG, FFPROBE, FixtureCase, requires_ffmpeg  # noqa: E402
 
+# Путь ASS доступен только там, где ffmpeg собран с libass. На части Mac его нет,
+# и тогда проверяется путь через Pillow (см. OverlayBurnInTests).
+from ai_video_editor.core.ffmpeg_select import supports_ass  # noqa: E402
+from ai_video_editor.engine import config as engine_config  # noqa: E402
+
+HAS_ASS = supports_ass(engine_config.ffmpeg())
+
 # Слова в окне 0.5–2.5 с исходника (фикстура длится 3 с).
 SEGMENTS = [{
     "start": 0.4, "end": 2.6, "text": "привет всем сегодня",
@@ -177,6 +184,7 @@ class BurnInTests(FixtureCase):
         words = tuple(subs.clip_words(SEGMENTS, 0.0, 3.0))
         return ClipRequest(0.0, 3.0, "тест", 5.0, "привет всем сегодня", words=words)
 
+    @unittest.skipUnless(HAS_ASS, "ffmpeg без libass: путь ASS недоступен")
     def test_subtitles_are_burned_into_the_frames(self):
         from ai_video_editor.engine import render as engine_render
 
@@ -211,14 +219,18 @@ class BurnInTests(FixtureCase):
         self.assertEqual(meta["subtitles"], "no_speech")
         self.assertFalse((self.out / "clip_01.ass").exists())
 
-    def test_metadata_records_subtitle_file(self):
+    def test_metadata_records_subtitle_backend(self):
         render_separate_clips(self.fixtures.video_av, [self._request()], self.out,
                               subtitles=subs.preset_style("classic"))
         meta = json.loads((self.out / "clip_01.json").read_text(encoding="utf-8"))
         self.assertEqual(meta["subtitles"], "on")
-        self.assertEqual(meta["subtitle_file"], "clip_01.ass")
+        self.assertIn(meta["subtitle_backend"], ("ass", "overlay"))
         self.assertNotIn("words", meta)
-        self.assertTrue((self.out / "clip_01.ass").is_file())
+        if meta["subtitle_backend"] == "ass":
+            self.assertEqual(meta["subtitle_file"], "clip_01.ass")
+            self.assertTrue((self.out / "clip_01.ass").is_file())
+        else:
+            self.assertNotIn("subtitle_file", meta)
 
     def test_preview_is_short_and_uses_same_render(self):
         preview = render_subtitle_preview(self.fixtures.video_av, self._request(), self.out / "p.mp4",
