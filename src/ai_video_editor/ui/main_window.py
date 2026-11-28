@@ -22,6 +22,7 @@ from ai_video_editor.ui.home_page import HomePage
 from ai_video_editor.ui.library_page import LibraryPage
 from ai_video_editor.ui.project_page import ProjectPage
 from ai_video_editor.ui.settings_page import SettingsPage
+from ai_video_editor.ui.split_page import SplitPage
 from ai_video_editor.ui.workers import TaskWorker
 
 # (название, ключ страницы или None, этап, в котором появится)
@@ -30,6 +31,7 @@ NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
     ("Создание видео", "project", ""),
     ("AI Монтаж", "analysis", ""),
     ("Редактор", "editor", ""),
+    ("Split Screen", "split", ""),
     ("Библиотека", "library", ""),
     ("Настройки", "settings", ""),
 )
@@ -53,6 +55,7 @@ class MainWindow(QMainWindow):
         self.analysis = AnalysisPage(ctx)
         self.library = LibraryPage(ctx)
         self.editor = EditorPage(ctx)
+        self.split = SplitPage(ctx)
         self.settings = SettingsPage(ctx, on_recheck=self.start_encoder_check)
         self._pages: dict[str, QWidget] = {
             "home": self.home,
@@ -60,6 +63,7 @@ class MainWindow(QMainWindow):
             "analysis": self.analysis,
             "library": self.library,
             "editor": self.editor,
+            "split": self.split,
             "settings": self.settings,
         }
         for page in self._pages.values():
@@ -116,6 +120,8 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self._pages[key])
             if key == "library":
                 self.library.refresh()
+            if key == "split":
+                self.split.refresh_sources()
             if key == "editor":
                 self.editor.refresh_timelines()
                 self.editor.refresh_sources()
@@ -161,6 +167,7 @@ class MainWindow(QMainWindow):
         self.load_timer.stop()
         self.settings.resources.shutdown()
         self.editor.shutdown()
+        self.split.shutdown()
         for worker in (self._encoder_worker, self.project._import_worker, self.project._download_worker,
                        self.project._export_worker):
             if worker is not None:
