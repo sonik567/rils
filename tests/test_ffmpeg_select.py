@@ -46,6 +46,7 @@ class ChooseTests(unittest.TestCase):
                 sel.require_ass("/brew/ffmpeg")
         self.assertIn("libass", str(ctx.exception))
         self.assertIn("/brew/ffmpeg", str(ctx.exception))
+        self.assertIn("Найденные копии", str(ctx.exception))
 
     def test_filter_list_parser(self):
         text = (" ... ass               V->V       Render ASS subtitles\n"
@@ -91,3 +92,14 @@ class ClipGuardTests(FixtureCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SystemCopiesTests(unittest.TestCase):
+    def test_every_path_copy_is_listed_once(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            for folder in (first, second):
+                (Path(folder) / "ffmpeg").write_text("x", encoding="utf-8")
+            path = os.pathsep.join([first, second, first])
+            with mock.patch.dict(os.environ, {"PATH": path}):
+                found = sel.system_candidates("ffmpeg")
+        self.assertEqual(found, [str(Path(first) / "ffmpeg"), str(Path(second) / "ffmpeg")])
