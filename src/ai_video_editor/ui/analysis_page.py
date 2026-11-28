@@ -33,16 +33,26 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.app_platform.paths import cache_dir
+from ai_video_editor.core import subtitles as subs
 from ai_video_editor.core.analysis import (
     AnalysisCancelled,
     AnalysisParams,
     Candidate,
+    analysis_workdir,
     analyze_media,
     load_analysis,
 )
-from ai_video_editor.core.clips import ASPECTS, MODES, ClipRequest, render_separate_clips
+from ai_video_editor.core.clips import (
+    ASPECTS,
+    MODES,
+    ClipRequest,
+    render_separate_clips,
+    render_subtitle_preview,
+)
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.ui.context import AppContext
+from ai_video_editor.ui.subtitle_panel import SubtitlePanel
+from ai_video_editor.ui.word_editor import WordEditorDialog
 from ai_video_editor.ui.workers import TaskWorker
 
 LANGUAGES = (("Авто", None), ("Русский", "ru"), ("English", "en"))
@@ -61,6 +71,7 @@ class AnalysisPage(QWidget):
         self.project_id: int | None = None
         self._worker: TaskWorker | None = None
         self._clip_worker: TaskWorker | None = None
+        self._preview_worker: TaskWorker | None = None
         self._candidates: list[Candidate] = []
         self._transcript: list[dict] = []
         self._media_ids: list[int] = []
@@ -182,6 +193,16 @@ class AnalysisPage(QWidget):
         self.create_btn.setObjectName("primary")
         self.create_btn.clicked.connect(self.create_separate_clips)
 
+        self.subtitle_panel = SubtitlePanel()
+        self.preview_sub_btn = QPushButton("Предпросмотр субтитров")
+        self.preview_sub_btn.setToolTip("Короткий рендер первых секунд выбранного момента с текущим оформлением")
+        self.preview_sub_btn.clicked.connect(self.preview_subtitles)
+        self.edit_words_btn = QPushButton("Редактировать слова…")
+        self.edit_words_btn.setToolTip("Текст и время каждого слова выбранного момента")
+        self.edit_words_btn.clicked.connect(self.edit_words)
+        self.sub_status = QLabel("")
+        self.sub_status.setObjectName("hint")
+
         self.selection_info = QLabel("")
         self.selection_info.setObjectName("hint")
 
@@ -191,6 +212,12 @@ class AnalysisPage(QWidget):
         top.addStretch(1)
         top.addWidget(self.select_all_btn)
         top.addWidget(self.clear_sel_btn)
+
+        subtitle_row = QHBoxLayout()
+        subtitle_row.addWidget(self.preview_sub_btn)
+        subtitle_row.addWidget(self.edit_words_btn)
+        subtitle_row.addStretch(1)
+        subtitle_row.addWidget(self.sub_status, 2)
 
         bottom = QHBoxLayout()
         bottom.addWidget(self.preview_btn)
@@ -213,6 +240,8 @@ class AnalysisPage(QWidget):
         layout.addLayout(top)
         layout.addWidget(self.results, 1)
         layout.addWidget(self.selection_info)
+        layout.addWidget(self.subtitle_panel)
+        layout.addLayout(subtitle_row)
         layout.addLayout(bottom)
         layout.addLayout(clip_row)
         return tab
@@ -372,6 +401,7 @@ class AnalysisPage(QWidget):
         for widget in (self.select_all_btn, self.clear_sel_btn, self.preview_btn, self.create_btn,
                        self.sort_combo, self.aspect_combo, self.mode_combo):
             widget.setEnabled(enabled)
+        self._update_subtitle_buttons()
 
     def _selected_indices(self) -> list[int]:
         return [int(item.data(Qt.ItemDataRole.UserRole)) for item in self.results.selectedItems()]
@@ -388,6 +418,12 @@ class AnalysisPage(QWidget):
         total = sum(c.duration for c in chosen)
         self.selection_info.setText(f"Выбрано: {len(chosen)} · общая длительность {format_duration(total)}")
         self.create_btn.setText(f"Создать отдельные ролики ({len(chosen)})")
+        self._update_subtitle_buttons()
+
+    def _update_subtitle_buttons(self) -> None:
+        single = len(self._selected_candidates()) == 1 and bool(self._candidates)
+        self.preview_sub_btn.setEnabled(single and self._preview_worker is None)
+        self.edit_words_btn.setEnabled(single)
 
     # Предпросмотр
 
@@ -502,13 +538,20 @@ class AnalysisPage(QWidget):
         # Файлы нумеруются в порядке времени в исходном видео: clip_01 — самый ранний момент.
         chosen = [self._candidates[i] for i in indices]
         chosen.sort(key=lambda c: c.start)
-        requests = [ClipRequest(c.start, c.end, c.title, c.score, c.text) for c in chosen]
+        edits = self._word_edits()
+        requests = [
+            ClipRequest(c.start, c.end, c.title, c.score, c.text,
+                        words=tuple(subs.words_for_moment(self._transcript, c.start, c.end, edits)))
+            for c in chosen
+        ]
         aspect = self.aspect_combo.currentData()
         mode = self.mode_combo.currentData()
+        style = self.subtitle_panel.style()
 
         worker = TaskWorker(
             lambda report, cancel: render_separate_clips(
-                media, requests, out_dir, aspect=aspect, mode=mode, on_progress=report, cancel=cancel
+                media, requests, out_dir, aspect=aspect, mode=mode,
+                subtitles=style, on_progress=report, cancel=cancel,
             ),
             self,
         )
@@ -542,12 +585,111 @@ class AnalysisPage(QWidget):
         self._set_moment_controls(bool(self._candidates))
         self._update_selection_info()
 
+    # Субтитры
+
+    def _word_edits(self) -> dict:
+        media = self._current_media()
+        if media is None:
+            return {}
+        return subs.load_word_edits(analysis_workdir(media, analysis_root()))
+
+    def _single_candidate(self) -> Candidate | None:
+        chosen = self._selected_candidates()
+        if len(chosen) != 1:
+            self.sub_status.setText("Выберите ровно один момент")
+            return None
+        return chosen[0]
+
+    def _moment_request(self, cand: Candidate) -> ClipRequest:
+        words = subs.words_for_moment(self._transcript, cand.start, cand.end, self._word_edits())
+        return ClipRequest(cand.start, cand.end, cand.title, cand.score, cand.text, words=tuple(words))
+
+    def preview_subtitles(self) -> None:
+        """Рендер первых секунд момента с текущим оформлением, затем воспроизведение файла."""
+        if self._preview_worker is not None:
+            return
+        media = self._current_media()
+        cand = self._single_candidate()
+        if media is None or cand is None:
+            return
+        style = self.subtitle_panel.style()
+        if not style.enabled:
+            self.sub_status.setText("Субтитры выключены: включите их, чтобы увидеть оформление")
+            return
+        request = self._moment_request(cand)
+        if not request.words:
+            self.sub_status.setText("В этом фрагменте нет речи: субтитров для предпросмотра нет")
+            return
+        aspect = self.aspect_combo.currentData()
+        mode = self.mode_combo.currentData()
+        out = analysis_root() / "previews" / f"preview_{cand.start:.2f}_{cand.end:.2f}_{style.preset}.mp4"
+
+        worker = TaskWorker(
+            lambda report, cancel: render_subtitle_preview(
+                media, request, out, aspect=aspect, mode=mode, subtitles=style,
+                on_progress=report, cancel=cancel,
+            ),
+            self,
+        )
+        worker.progress.connect(lambda fraction, text: self.sub_status.setText(f"{text} · {int(fraction * 100)}%"))
+        worker.succeeded.connect(lambda path: self._on_subtitle_preview_done(path, cand))
+        worker.failed.connect(lambda msg: QMessageBox.critical(self, "Предпросмотр субтитров", msg))
+        worker.cancelled.connect(lambda: self.sub_status.setText("Предпросмотр отменён"))
+        worker.finished.connect(self._on_subtitle_preview_finished)
+        self._preview_worker = worker
+        self.preview_sub_btn.setEnabled(False)
+        self.sub_status.setText("Готовлю предпросмотр…")
+        worker.start()
+
+    def _on_subtitle_preview_done(self, path: object, cand: Candidate) -> None:
+        self.sub_status.setText("Предпросмотр готов")
+        self._play_file(Path(str(path)), f"Субтитры: {cand.title}")
+
+    def _on_subtitle_preview_finished(self) -> None:
+        self._preview_worker = None
+        self._update_subtitle_buttons()
+
+    def _play_file(self, path: Path, label: str) -> None:
+        self._player.stop()
+        self._play_end_ms = None
+        self._pending_seek_ms = None
+        self._player.setSource(QUrl.fromLocalFile(str(path)))
+        self.preview_info.setText(label)
+        self._player.play()
+
+    def edit_words(self) -> None:
+        media = self._current_media()
+        cand = self._single_candidate()
+        if media is None or cand is None:
+            return
+        edits = self._word_edits()
+        current = subs.words_for_moment(self._transcript, cand.start, cand.end, edits)
+        if not current:
+            self.sub_status.setText("В этом фрагменте нет распознанных слов для правки")
+            return
+        dialog = WordEditorDialog(current, cand.start, cand.end, self)
+        if not dialog.exec():  # 1 — сохранено, 0 — отмена
+            return
+        workdir = analysis_workdir(media, analysis_root())
+        try:
+            if dialog.reset_requested:
+                updated = subs.reset_moment_words(edits, cand.start, cand.end)
+                message = "Слова возвращены из транскрипта"
+            else:
+                updated = subs.set_moment_words(edits, cand.start, cand.end, dialog.result_words or [])
+                message = "Правки слов сохранены"
+        except ValueError as exc:
+            QMessageBox.warning(self, "Правки не сохранены", str(exc))
+            return
+        subs.save_word_edits(workdir, updated)
+        self.sub_status.setText(message)
+
     # Завершение
 
     def shutdown(self) -> None:
         """Останавливает фоновые задачи перед закрытием окна."""
         self._player.stop()
-        for worker in (self._worker, self._clip_worker):
+        for worker in (self._worker, self._clip_worker, self._preview_worker):
             if worker is not None:
                 worker.request_cancel()
                 worker.wait(15000)

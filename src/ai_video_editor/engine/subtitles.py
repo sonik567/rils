@@ -166,7 +166,7 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{font_family},{sub_size},{sub_primary},{sub_secondary},&H00000000,&H78000000,0,0,0,0,100,100,1,0,1,{outline},3,2,70,70,320,1
+Style: Sub,{font_family},{sub_size},{sub_primary},{sub_secondary},{outline_color},&H78000000,0,0,0,0,100,100,1,0,1,{outline},{shadow},2,70,70,320,1
 Style: Hook,{font_family},{hook_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H50000000,0,0,0,0,100,100,0.5,0,1,8,4,8,80,80,240,1
 
 [Events]
@@ -210,6 +210,15 @@ def font_info(key: str) -> Dict[str, Any]:
 
 def fonts_payload() -> List[Dict[str, str]]:
     return [{"key": k, "label": v["label"]} for k, v in FONTS.items()]
+
+
+def _ass_color(hex_color: str, fallback: str) -> str:
+    """#RRGGBB -> &H00BBGGRR& (порядок цветов в ASS обратный)."""
+    value = str(hex_color or "").strip().lstrip("#")
+    if len(value) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in value):
+        return fallback
+    r, g, b = value[0:2], value[2:4], value[4:6]
+    return f"&H00{b}{g}{r}&".upper()
 
 
 def _clean(text: str) -> str:
@@ -416,8 +425,17 @@ def build_ass(words: List[Dict[str, Any]], clip_start: float, clip_end: float,
               font: str = "montserrat",
               position: str = "bottom", offset: int = 0,
               free_pos: Optional[List[float]] = None,
-              speed: str = "calm") -> str:
-    """Собирает ASS-файл для фрагмента. Тайминги слов абсолютные (от начала видео)."""
+              speed: str = "calm",
+              text_color: str = "#FFFFFF",
+              outline: int = 7,
+              shadow: int = 3,
+              outline_color: str = "#000000") -> str:
+    """Собирает ASS-файл для фрагмента. Тайминги слов абсолютные (от начала видео).
+
+    accent — цвет подсветки произносимого слова (ключ из ACCENT_PALETTE);
+    text_color — цвет ещё не произнесённого текста (#RRGGBB);
+    outline/shadow — толщина обводки и тени в пикселях, outline_color — цвет обводки.
+    """
     accent_color = ACCENTS.get(accent, ACCENTS["yellow"])
     info = font_info(font)
     scale = 0.700 / float(info["cap"])
@@ -430,7 +448,9 @@ def build_ass(words: List[Dict[str, Any]], clip_start: float, clip_end: float,
     preset = SPEED_PRESETS.get(str(speed), SPEED_PRESETS["calm"])
     header = ASS_HEADER.format(
         font_family=info["family"], sub_size=size, hook_size=hook_size_eff,
-        outline=7, sub_primary=accent_color, sub_secondary="&H00FFFFFF&",
+        outline=max(0, min(20, int(outline))), shadow=max(0, min(10, int(shadow))),
+        outline_color=_ass_color(outline_color, "&H00000000&"),
+        sub_primary=accent_color, sub_secondary=_ass_color(text_color, "&H00FFFFFF&"),
     )
     events: List[str] = []
     clip_len = max(0.1, clip_end - clip_start)

@@ -76,9 +76,14 @@ def _cache_key(media: Path, audio_track: Optional[int]) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def analysis_workdir(media: Path, cache_root: Path, audio_track: Optional[int] = None) -> Path:
+    """Папка результатов одного файла (транскрипт, моменты, ручные правки слов)."""
+    return cache_root / _cache_key(media, audio_track)
+
+
 def transcript_file(media: Path, cache_root: Path, audio_track: Optional[int] = None) -> Path:
     """Файл с результатами анализа (тот же ключ, что у analyze_media)."""
-    return cache_root / _cache_key(media, audio_track) / ANALYSIS_FILE
+    return analysis_workdir(media, cache_root, audio_track) / ANALYSIS_FILE
 
 
 def load_transcript(media: Path, cache_root: Path, audio_track: Optional[int] = None) -> Optional[dict]:
