@@ -85,6 +85,40 @@ class AnalyzeMediaTests(FixtureCase):
         self.assertEqual([c.title for c in candidates], ["Топ", "Лучший"])
         self.assertEqual(language, "ru")
 
+    def test_moments_are_saved_with_transcript_and_reloaded(self):
+        from ai_video_editor.core.analysis import load_analysis
+
+        transcribe = mock.Mock(return_value={"language": "ru", "segments": FAKE_SEGMENTS})
+        self._run(transcribe, mock.Mock(return_value=FAKE_FOUND))
+        saved = load_analysis(self.fixtures.video_av, self.cache)
+        self.assertTrue(saved["analyzed"])
+        self.assertEqual([c.title for c in saved["candidates"]], ["Топ", "Лучший"])
+        self.assertEqual(saved["candidates"][1].parts[0].start, 5.0)
+        self.assertEqual(saved["segments"], FAKE_SEGMENTS)
+
+    def test_new_analysis_replaces_moments_without_duplicates(self):
+        from ai_video_editor.core.analysis import load_analysis
+
+        transcribe = mock.Mock(return_value={"language": "ru", "segments": FAKE_SEGMENTS})
+        self._run(transcribe, mock.Mock(return_value=FAKE_FOUND))
+        self._run(transcribe, mock.Mock(return_value=FAKE_FOUND[:1]))
+        saved = load_analysis(self.fixtures.video_av, self.cache)
+        self.assertEqual([c.title for c in saved["candidates"]], ["Лучший"])
+
+    def test_old_transcript_without_moments_is_marked_unanalyzed(self):
+        from ai_video_editor.core.analysis import load_analysis, transcript_file
+
+        transcribe = mock.Mock(return_value={"language": "ru", "segments": FAKE_SEGMENTS})
+        self._run(transcribe, mock.Mock(return_value=FAKE_FOUND))
+        path = transcript_file(self.fixtures.video_av, self.cache)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.pop("candidates")
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        saved = load_analysis(self.fixtures.video_av, self.cache)
+        self.assertFalse(saved["analyzed"])
+        self.assertEqual(saved["candidates"], [])
+        self.assertEqual(saved["segments"], FAKE_SEGMENTS)
+
     def test_transcript_is_cached_and_reused(self):
         transcribe = mock.Mock(return_value={"language": "ru", "segments": FAKE_SEGMENTS})
         find = mock.Mock(return_value=FAKE_FOUND)

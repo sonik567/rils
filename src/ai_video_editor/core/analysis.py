@@ -3,8 +3,10 @@
 Используется движок ViralCut (пакет engine): faster-whisper для речи, поиск
 моментов по тексту, громкости, паузам, смехам и сменам сцен.
 
-Транскрипт кэшируется рядом с файлом, поэтому повторный анализ с другими
-параметрами (число клипов, длительность) не распознаёт речь заново.
+Результаты одного файла (транскрипт и найденные моменты) хранятся в одном
+файле transcript.json рядом с файлом кэша. Страница «AI Монтаж» читает оба списка
+только оттуда, поэтому вкладки «Моменты» и «Транскрипция» всегда согласованы.
+Повторный анализ с другими параметрами не распознаёт речь заново, а заменяет моменты.
 """
 from __future__ import annotations
 
@@ -19,6 +21,9 @@ from typing import Callable, Optional
 ProgressFn = Callable[[float, str], None]
 
 CACHE_VERSION = 1
+# В этом файле лежат и транскрипт, и моменты. Имя и версия сохранены, чтобы уже
+# распознанные видео не переделывались заново.
+ANALYSIS_FILE = "transcript.json"
 
 
 class AnalysisCancelled(Exception):
@@ -72,14 +77,54 @@ def _cache_key(media: Path, audio_track: Optional[int]) -> str:
 
 
 def transcript_file(media: Path, cache_root: Path, audio_track: Optional[int] = None) -> Path:
-    """Где лежит сохранённый транскрипт для файла (тот же ключ, что у analyze_media)."""
-    return cache_root / _cache_key(media, audio_track) / "transcript.json"
+    """Файл с результатами анализа (тот же ключ, что у analyze_media)."""
+    return cache_root / _cache_key(media, audio_track) / ANALYSIS_FILE
 
 
 def load_transcript(media: Path, cache_root: Path, audio_track: Optional[int] = None) -> Optional[dict]:
-    """Готовый транскрипт без повторного распознавания или None, если его ещё нет."""
+    """Сохранённые результаты: language, segments, candidates. None, если анализа ещё не было."""
     path = transcript_file(media, cache_root, audio_track)
     return _load_transcript(path) if path.is_file() else None
+
+
+def load_analysis(media: Path, cache_root: Path, audio_track: Optional[int] = None) -> Optional[dict]:
+    """Единый источник для страницы: транскрипт и моменты из одного файла.
+
+    None — транскрипта ещё нет. analyzed=False — речь распознана раньше, но моментов
+    для этого файла не сохранено (старый кэш): нужен повторный запуск анализа,
+    распознавание при этом не повторяется.
+    """
+    data = load_transcript(media, cache_root, audio_track)
+    if data is None:
+        return None
+    raw = data.get("candidates")
+    analyzed = isinstance(raw, list)
+    return {
+        "language": data.get("language", ""),
+        "segments": list(data.get("segments", [])),
+        "candidates": [_candidate_from_dict(item) for item in raw] if analyzed else [],
+        "analyzed": analyzed,
+    }
+
+
+def _candidate_to_dict(cand: Candidate) -> dict:
+    return {
+        "start": cand.start, "end": cand.end, "score": cand.score, "title": cand.title,
+        "hook": cand.hook, "text": cand.text,
+        "parts": [{"start": p.start, "end": p.end} for p in cand.parts],
+    }
+
+
+def _candidate_from_dict(item: dict) -> Candidate:
+    return Candidate(
+        start=float(item["start"]),
+        end=float(item["end"]),
+        score=float(item.get("score", 0.0)),
+        title=str(item.get("title", "")) or "Без названия",
+        hook=str(item.get("hook", "")),
+        text=str(item.get("text", "")),
+        parts=tuple(Span(float(p["start"]), float(p["end"])) for p in item.get("parts", [])),
+    )
 
 
 def _load_transcript(path: Path) -> Optional[dict]:
@@ -125,7 +170,7 @@ def analyze_media(
     key = _cache_key(media, audio_track)
     workdir = cache_dir / key
     workdir.mkdir(parents=True, exist_ok=True)
-    transcript_path = workdir / "transcript.json"
+    transcript_path = workdir / ANALYSIS_FILE
 
     def report(fraction: float, text: str) -> None:
         if on_progress is not None:
@@ -171,6 +216,13 @@ def analyze_media(
 
     candidates = [_to_candidate(item) for item in raw]
     candidates.sort(key=lambda c: c.score, reverse=True)
+    # Моменты сохраняем рядом с транскриптом: при следующем открытии они выводятся
+    # из того же файла, а новый анализ полностью заменяет прежний список.
+    _save_transcript(transcript_path, {
+        "language": transcript.get("language", ""),
+        "segments": transcript.get("segments", []),
+        "candidates": [_candidate_to_dict(c) for c in candidates],
+    })
     return candidates, transcript.get("language", "")
 
 

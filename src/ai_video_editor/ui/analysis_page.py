@@ -38,7 +38,7 @@ from ai_video_editor.core.analysis import (
     AnalysisParams,
     Candidate,
     analyze_media,
-    load_transcript,
+    load_analysis,
 )
 from ai_video_editor.core.clips import ASPECTS, MODES, ClipRequest, render_separate_clips
 from ai_video_editor.core.formatting import format_duration
@@ -266,10 +266,7 @@ class AnalysisPage(QWidget):
 
     def _on_media_changed(self, index: int) -> None:
         self._media_index = index
-        self._candidates = []
-        self.results.clear()
-        self._set_moment_controls(False)
-        self._load_saved_transcript()
+        self._load_saved_results()
 
     # Анализ
 
@@ -322,14 +319,14 @@ class AnalysisPage(QWidget):
 
     def _on_analysis_done(self, result: object) -> None:
         candidates, language = result  # type: ignore[misc]
-        self._candidates = list(candidates)
-        self._refresh_moments()
+        # Список берём из сохранённого файла, а не из результата в памяти: так вкладки
+        # «Моменты» и «Транскрипция» всегда показывают одно и то же.
+        self._load_saved_results()
         lang_note = f" · язык: {language}" if language else ""
         if self._candidates:
             self.status.setText(f"Найдено моментов: {len(self._candidates)}{lang_note}")
         else:
             self.status.setText("Подходящих моментов не найдено. Попробуйте другую длительность или видео с речью.")
-        self._load_saved_transcript()
 
     def _on_analysis_failed(self, message: str) -> None:
         self.status.setText("Ошибка анализа")
@@ -431,17 +428,23 @@ class AnalysisPage(QWidget):
 
     # Транскрипция
 
-    def _load_saved_transcript(self) -> None:
-        self.transcript_list.clear()
+    def _load_saved_results(self) -> None:
+        """Единый источник данных: моменты и транскрипция читаются из одного сохранённого анализа."""
+        self._candidates = []
         self._transcript = []
+        self.results.clear()
+        self.transcript_list.clear()
+        self._set_moment_controls(False)
         media = self._current_media()
         if media is None:
             return
-        saved = load_transcript(media, analysis_root())
+        saved = load_analysis(media, analysis_root())
         if saved is None:
             self.transcript_hint.setText("Транскрипция появится после AI-анализа этого видео.")
             return
-        self._transcript = list(saved.get("segments", []))
+        self._candidates = saved["candidates"]
+        self._refresh_moments()
+        self._transcript = list(saved["segments"])
         for seg in self._transcript:
             start, end = float(seg.get("start", 0.0)), float(seg.get("end", 0.0))
             text = str(seg.get("text", "")).strip()
@@ -449,8 +452,13 @@ class AnalysisPage(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, (start, end))
             self.transcript_list.addItem(item)
         self.transcript_hint.setText(
-            f"Язык: {saved.get('language', '?')} · фрагментов: {len(self._transcript)}. Двойной клик — предпросмотр."
+            f"Язык: {saved.get('language') or '?'} · фрагментов: {len(self._transcript)}. Двойной клик — предпросмотр."
         )
+        if not saved["analyzed"]:
+            self.status.setText(
+                "Для этого видео моменты ещё не сохранены. Нажмите «Запустить AI-анализ»: "
+                "речь возьмётся из кэша, Whisper заново не запустится."
+            )
 
     def _preview_transcript_item(self, item: QListWidgetItem) -> None:
         start, end = item.data(Qt.ItemDataRole.UserRole)
