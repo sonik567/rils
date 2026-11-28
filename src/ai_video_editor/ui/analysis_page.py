@@ -44,6 +44,7 @@ from ai_video_editor.core.analysis import (
     analyze_media,
     load_analysis,
 )
+from ai_video_editor.core.resources import limited
 from ai_video_editor.core.clips import (
     ASPECTS,
     MODES,
@@ -333,7 +334,8 @@ class AnalysisPage(QWidget):
             language=self.language_combo.currentData(),
         )
         worker = TaskWorker(
-            lambda report, cancel: analyze_media(media_path, analysis_root(), params, on_progress=report, cancel=cancel),
+            limited(self.ctx.governor, lambda report, cancel: analyze_media(media_path, analysis_root(), params,
+                                                                           on_progress=report, cancel=cancel)),
             self,
         )
         worker.progress.connect(self._on_progress)
@@ -569,10 +571,10 @@ class AnalysisPage(QWidget):
         style = self.subtitle_panel.style()
 
         worker = TaskWorker(
-            lambda report, cancel: render_separate_clips(
+            limited(self.ctx.governor, lambda report, cancel: render_separate_clips(
                 media, requests, out_dir, aspect=aspect, mode=mode,
-                subtitles=style, on_progress=report, cancel=cancel,
-            ),
+                subtitles=style, on_progress=report, cancel=cancel, resume=True,
+            )),
             self,
         )
         worker.progress.connect(lambda fraction, text: (self.clip_progress.setValue(int(fraction * 100)),

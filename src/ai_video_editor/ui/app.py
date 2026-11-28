@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from ai_video_editor import __version__
 from ai_video_editor.app_platform.binaries import find_tool
 from ai_video_editor.app_platform.paths import database_path, encoder_cache_path, thumbnails_dir
+from ai_video_editor.core.resources import ResourceSettings
 from ai_video_editor.storage.db import Database
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.main_window import MainWindow
@@ -19,13 +20,15 @@ def build_context() -> AppContext:
     db = Database(database_path())
     ffmpeg = find_tool("ffmpeg", db.get_setting("ffmpeg_path"))
     ffprobe = find_tool("ffprobe", db.get_setting("ffprobe_path"))
-    return AppContext(
+    ctx = AppContext(
         db=db,
         ffmpeg=ffmpeg,
         ffprobe=ffprobe,
         thumbs_dir=thumbnails_dir(),
         encoder_cache=encoder_cache_path(),
     )
+    ctx.governor.configure(ResourceSettings.from_dict(db.get_setting("resources")))
+    return ctx
 
 
 MISSING_TOOLS_TEXT = (

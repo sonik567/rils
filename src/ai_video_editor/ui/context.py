@@ -1,10 +1,11 @@
 """Общее состояние приложения, которое передаётся страницам."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ai_video_editor.core.encoders import Encoder, EncoderCheck, NoEncoderError, choose_encoder
+from ai_video_editor.core.resources import ResourceGovernor
 from ai_video_editor.storage.db import Database
 
 
@@ -17,6 +18,7 @@ class AppContext:
     encoder_cache: Path
     # None, пока идёт проверка энкодеров при запуске.
     encoder_checks: list[EncoderCheck] | None = None
+    governor: ResourceGovernor = field(default_factory=ResourceGovernor)
 
     @property
     def tools_ready(self) -> bool:

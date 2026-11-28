@@ -159,8 +159,12 @@ def export(
     ffmpeg: str,
     on_progress: ProgressFn | None = None,
     cancel: threading.Event | None = None,
+    threads: int | None = None,
 ) -> Path:
-    """Экспортирует ролик. Пишет во временный файл и переименовывает по завершении.
+    """Экспортирует ролик.
+
+    threads ограничивает число потоков программного кодирования и декодирования.
+    Аппаратные энкодеры (VideoToolbox, NVENC) этим параметром не управляются. Пишет во временный файл и переименовывает по завершении.
 
     При ошибке или отмене временный файл удаляется, поэтому в папке не остаётся
     обрезков с похожим на готовый именем.
@@ -171,6 +175,9 @@ def export(
     total = sum(seg.length for seg in segments)
 
     args = build_args(segments, settings, encoder, partial)
+    if threads:
+        # Выходная опция идёт перед путём к файлу, который всегда последний.
+        args = args[:-1] + ["-threads", str(int(threads))] + args[-1:]
     try:
         run_ffmpeg(ffmpeg, args, duration=total, on_progress=on_progress, cancel=cancel)
     except BaseException:

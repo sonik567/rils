@@ -134,6 +134,25 @@ def _render_clip_file(source: Path, req: ClipRequest, out: Path, *, end: float, 
                    on_progress=lambda f: progress(f), cancel=cancel)
 
 
+def _is_finished(out_dir: Path, index: int, source: Path, req: ClipRequest, aspect: str, mode: str) -> bool:
+    stem = clip_stem(index)
+    out = out_dir / f"{stem}.mp4"
+    meta_path = out_dir / f"{stem}.json"
+    if not out.exists() or out.stat().st_size == 0 or not meta_path.exists():
+        return False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        meta.get("source") == str(source)
+        and abs(float(meta.get("start", -1)) - req.start) < 1e-6
+        and abs(float(meta.get("end", -1)) - req.end) < 1e-6
+        and meta.get("aspect") == aspect
+        and meta.get("mode") == mode
+    )
+
+
 def render_separate_clips(
     source: Path,
     requests: Sequence[ClipRequest],
@@ -144,8 +163,13 @@ def render_separate_clips(
     subtitles: Optional[SubtitleStyle] = None,
     on_progress: Optional[ProgressFn] = None,
     cancel: Optional[threading.Event] = None,
+    resume: bool = False,
 ) -> list[Path]:
-    """Возвращает пути к созданным MP4 по порядку запроса."""
+    """Возвращает пути к созданным MP4 по порядку запроса.
+
+    resume=True пропускает ролики, которые уже готовы и совпадают по источнику, границам
+    и формату (по clip_NN.json). Так пакет можно продолжить после сбоя или отмены без пересоздания.
+    """
     _validate(requests, aspect, mode, subtitles)
     out_dir.mkdir(parents=True, exist_ok=True)
     total = len(requests)
@@ -159,6 +183,12 @@ def render_separate_clips(
         out = out_dir / f"{stem}.mp4"
         partial = out_dir / f"{stem}.partial.mp4"
         plan = subtitle_plan(req, req.end, subtitles)
+
+        if resume and _is_finished(out_dir, index, source, req, aspect, mode):
+            results.append(out)
+            if on_progress is not None:
+                on_progress(index / total, f"Ролик {index} из {total}: уже готов")
+            continue
 
         def clip_progress(fraction: float, _text: str = "", _index: int = index) -> None:
             if on_progress is not None:

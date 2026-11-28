@@ -46,6 +46,7 @@ from ai_video_editor.core.export import (
 from ai_video_editor.app_platform.paths import cache_dir
 from ai_video_editor.core.formatting import format_duration, format_size
 from ai_video_editor.core.importer import analyze_files, collect_media_files
+from ai_video_editor.core.resources import limited
 from ai_video_editor.storage.db import ClipRow, MediaRow
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
@@ -804,7 +805,7 @@ class ProjectPage(QWidget):
         ffmpeg = self.ctx.ffmpeg
 
         worker = TaskWorker(
-            lambda report, cancel: export(
+            limited(self.ctx.governor, lambda report, cancel: export(
                 segments,
                 settings,
                 encoder,
@@ -812,7 +813,8 @@ class ProjectPage(QWidget):
                 ffmpeg,
                 on_progress=lambda fraction: report(fraction, "Экспорт"),
                 cancel=cancel,
-            ),
+                threads=self.ctx.governor.threads(),
+            )),
             self,
         )
         worker.progress.connect(self._on_export_progress)

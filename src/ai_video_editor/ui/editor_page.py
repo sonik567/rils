@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDES, ExportSettings, export
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.core.media import MediaError, probe
+from ai_video_editor.core.resources import limited
 from ai_video_editor.core.timeline import Timeline, TimelineError, TimelineItem
 from ai_video_editor.storage.db import LibraryItem
 from ai_video_editor.ui.context import AppContext
@@ -560,11 +561,11 @@ class EditorPage(QWidget):
         ffmpeg, ffprobe = self.ctx.ffmpeg, self.ctx.ffprobe
 
         def job(report, cancel):
-            path = export(segments, settings, encoder, output, ffmpeg,
-                          on_progress=lambda fraction: report(fraction, "Экспорт"), cancel=cancel)
-            return path
+            return export(segments, settings, encoder, output, ffmpeg,
+                          on_progress=lambda fraction: report(fraction, "Экспорт"), cancel=cancel,
+                          threads=self.ctx.governor.threads())
 
-        worker = TaskWorker(job, self)
+        worker = TaskWorker(limited(self.ctx.governor, job), self)
         worker.progress.connect(lambda fraction, _t: self.export_progress.setValue(int(fraction * 100)))
         worker.succeeded.connect(lambda path: self._on_export_done(Path(str(path)), ffprobe))
         worker.failed.connect(lambda msg: self.export_status.setText(f"Экспорт не удался: {msg}"))

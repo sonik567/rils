@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ai_video_editor.app_platform.paths import cache_dir, data_dir
 from ai_video_editor.ui.context import AppContext
+from ai_video_editor.ui.resource_panel import ResourcePanel
 
 CODEC_TITLES = {"h264": "H.264", "h265": "H.265"}
 KIND_TITLES = {"hardware": "аппаратный", "software": "программный"}
@@ -86,6 +87,8 @@ class SettingsPage(QWidget):
         layout.setContentsMargins(28, 24, 28, 24)
         layout.addWidget(title)
         layout.addWidget(encoders_box)
+        self.resources = ResourcePanel(ctx)
+        layout.addWidget(self.resources)
         layout.addWidget(tools_box)
         layout.addStretch(1)
 

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -86,9 +88,19 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(container)
 
+        self.load_label = QLabel("")
+        self.statusBar().addPermanentWidget(self.load_label)
+        self.load_timer = QTimer(self)
+        self.load_timer.timeout.connect(self._refresh_load)
+        self.load_timer.start(2000)
+        self._refresh_load()
         self.statusBar().showMessage("Проверка энкодеров…")
         self.start_encoder_check()
         self._select("home")
+
+    def _refresh_load(self) -> None:
+        snap = self.ctx.governor.snapshot()
+        self.load_label.setText(snap.describe())
 
     def _select(self, key: str) -> None:
         for i in range(self.nav.count()):
@@ -146,6 +158,8 @@ class MainWindow(QMainWindow):
         """Останавливаем фоновые задачи до выхода. Иначе Qt падает с «QThread destroyed while running»."""
         self.analysis.shutdown()
         self.library.shutdown()
+        self.load_timer.stop()
+        self.settings.resources.shutdown()
         self.editor.shutdown()
         for worker in (self._encoder_worker, self.project._import_worker, self.project._download_worker,
                        self.project._export_worker):
