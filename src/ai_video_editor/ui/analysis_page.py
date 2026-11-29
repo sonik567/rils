@@ -222,6 +222,7 @@ class AnalysisPage(QWidget):
         outer.addWidget(scroll)
 
         self._set_moment_controls(False)
+        self._fill_projects()
 
     def _build_moments_tab(self) -> QWidget:
         tab = QWidget()
@@ -348,7 +349,6 @@ class AnalysisPage(QWidget):
             self.status.setText("")
             self._on_media_changed(0)
         self._set_moment_controls(False)
-        self._fill_projects()
 
     # Проекты ----------------------------------------------------------------
 
