@@ -239,7 +239,7 @@ class AnalysisPage(QWidget):
         subtitle_row.addStretch(1)
         subtitle_row.addWidget(self.sub_status, 2)
 
-        self.ad = AdChoice(AdTemplateStore(ctx.db), label="Реклама:")
+        self.ad = AdChoice(AdTemplateStore(self.ctx.db), label="Реклама:")
         bottom = QHBoxLayout()
         bottom.addWidget(self.preview_btn)
         bottom.addStretch(1)
