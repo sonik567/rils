@@ -31,10 +31,12 @@ from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
 from ai_video_editor.core.encoders import Encoder
 from ai_video_editor.core.export import ASPECTS, SHORT_SIDES, ExportSettings
 from ai_video_editor.core.live import LiveError, LiveRecorder, resolve_stream
+from ai_video_editor.core.ad_insert import AdError
 from ai_video_editor.core.live_cutter import CutterConfig, LiveMomentCutter
 from ai_video_editor.core.media import MediaError, probe
 from ai_video_editor.core.overlay import make_finisher
 from ai_video_editor.ui.ad_choice import AdChoice
+from ai_video_editor.ui.ad_insert_box import AdInsertBox
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.ui.subtitle_panel import DEFAULT_PRESET
@@ -62,6 +64,7 @@ class LivePage(QWidget):
         self._bridge.message.connect(self._on_message)
         self._bridge.clip.connect(self._on_clip)
         self.ad = AdChoice(AdTemplateStore(self.ctx.db))
+        self.ad_insert = AdInsertBox(self.ctx)
         self._build_ui()
 
     # Интерфейс -----------------------------------------------------------------
@@ -136,6 +139,7 @@ class LivePage(QWidget):
         grid.addRow("Формат:", self.aspect)
         grid.addRow("Качество:", self.short_side)
         grid.addRow(self.ad)
+        grid.addRow(self.ad_insert)
         hint = QLabel("Кусок анализируется, пока эфир идёт дальше. Если анализ медленнее эфира, "
                       "отставание растёт и старые куски пропадают: увеличьте длину куска или ставьте "
                       "меньшее качество.")
@@ -191,6 +195,8 @@ class LivePage(QWidget):
             self._fail("Нет работающего энкодера для видео.")
             return
         try:
+            ad_settings = self.ad_insert.settings()
+            ad_settings.validate()
             config = CutterConfig(
                 chunk_seconds=float(self.chunk.value()),
                 overlap_seconds=float(self.overlap.value()),
@@ -209,9 +215,10 @@ class LivePage(QWidget):
                 encoder, settings, config, style,
                 on_clip=lambda path: self._bridge.clip.emit(self._apply_ad(path, finisher)),
                 on_message=self._bridge.message.emit,
+                ad=ad_settings, ffprobe=self.ctx.ffprobe or "ffprobe",
             )
             self.cutter.start()
-        except (LiveError, OSError, AdTemplateError) as exc:
+        except (LiveError, OSError, AdTemplateError, AdError) as exc:
             self.cutter = None
             self._fail(str(exc))
             return

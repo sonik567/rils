@@ -23,6 +23,7 @@ from typing import Callable, Optional
 
 from ai_video_editor.core.ai_split import words_in_range
 from ai_video_editor.core.analysis import AnalysisParams, Candidate, analyze_media, load_transcript
+from ai_video_editor.core.ad_insert import AdSettings, render_clips_with_ads
 from ai_video_editor.core.clips import ClipRequest, render_separate_clips
 from ai_video_editor.core.encoders import Encoder
 from ai_video_editor.core.export import ExportSettings
@@ -86,6 +87,8 @@ class LiveMomentCutter:
         on_message: Callable[[str], None] | None = None,
         analyze: AnalyzeFn | None = None,
         poll_seconds: float = 1.0,
+        ad: AdSettings | None = None,
+        ffprobe: str = "ffprobe",
     ) -> None:
         config.validate()
         needed = config.chunk_seconds + config.overlap_seconds + BUFFER_MARGIN_SECONDS
@@ -104,6 +107,8 @@ class LiveMomentCutter:
         self.on_message = on_message or (lambda _text: None)
         self.analyze = analyze or default_analyze(config)
         self.poll_seconds = poll_seconds
+        self.ad = ad if ad is not None and ad.enabled else None
+        self.ffprobe = ffprobe
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._cut_ranges: list[tuple[float, float]] = []
@@ -180,10 +185,18 @@ class LiveMomentCutter:
             # Своя папка на кусок: render_separate_clips называет файлы с нуля (clip_00…).
             out_dir = self.recorder.workdir / f"out_{int(start)}"
             try:
-                files = render_separate_clips(
-                    chunk, requests, out_dir, aspect=self.settings.aspect,
-                    subtitles=self.subtitle_style, cancel=self._stop,
-                )
+                if self.ad is not None:
+                    # Реклама и субтитры: баннер и вставка в середину, субтитры поверх них.
+                    files = render_clips_with_ads(
+                        chunk, requests, out_dir, aspect=self.settings.aspect, subtitles=self.subtitle_style,
+                        settings=self.ad, ffmpeg=self.ffmpeg, ffprobe=self.ffprobe, encoder=self.encoder,
+                        cancel=self._stop,
+                    )
+                else:
+                    files = render_separate_clips(
+                        chunk, requests, out_dir, aspect=self.settings.aspect,
+                        subtitles=self.subtitle_style, cancel=self._stop,
+                    )
                 for index, path in enumerate(files):
                     target = self.clips_dir / f"moment_{int(start + chosen[index].start)}_{index}.mp4"
                     shutil.move(str(path), target)

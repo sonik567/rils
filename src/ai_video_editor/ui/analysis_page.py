@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.ui.more_button import more_button
+from ai_video_editor.ui.ad_insert_box import AdInsertBox
 from ai_video_editor.ui.project_page import ProjectPage
 from ai_video_editor.app_platform.paths import cache_dir
 from ai_video_editor.core import subtitles as subs
@@ -60,6 +61,7 @@ from ai_video_editor.core.clips import (
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
 from ai_video_editor.core.overlay import make_finisher
+from ai_video_editor.core.ad_insert import AdError, render_clips_with_ads
 from ai_video_editor.ui.ad_choice import AdChoice
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.subtitle_panel import SubtitlePanel
@@ -189,6 +191,8 @@ class AnalysisPage(QWidget):
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.addWidget(settings_box)
+        self.ad_insert = AdInsertBox(ctx)
+        right_layout.addWidget(self.ad_insert)
         right_layout.addWidget(run_row)
         right_layout.addWidget(self.progress)
         right_layout.addWidget(self.status)
@@ -676,13 +680,32 @@ class AnalysisPage(QWidget):
             finisher = make_finisher(template, self.ctx.ffmpeg, self.ctx.ffprobe or "ffprobe", encoder,
                                      self.ctx.thumbs_dir / "ad_text")
 
-        worker = TaskWorker(
-            limited(self.ctx.governor, lambda report, cancel: render_separate_clips(
-                media, requests, out_dir, aspect=aspect, mode=mode,
-                subtitles=style, on_progress=report, cancel=cancel, resume=True, finish=finisher,
-            )),
-            self,
-        )
+        try:
+            ad_settings = self.ad_insert.settings()
+            ad_settings.validate()
+        except AdError as exc:
+            QMessageBox.warning(self, "Ролики", str(exc))
+            return
+        if ad_settings.enabled:
+            encoder = self.ctx.encoder_for("h264")
+            if encoder is None:
+                QMessageBox.warning(self, "Ролики", "Нет работающего энкодера H.264 для рекламы.")
+                return
+            ffprobe = self.ctx.ffprobe or "ffprobe"
+
+            def job(report, cancel):
+                return render_clips_with_ads(
+                    media, requests, out_dir, aspect=aspect, mode=mode, subtitles=style, settings=ad_settings,
+                    ffmpeg=self.ctx.ffmpeg, ffprobe=ffprobe, encoder=encoder, cancel=cancel,
+                    on_progress=report, extra_finish=finisher,
+                )
+        else:
+            def job(report, cancel):
+                return render_separate_clips(
+                    media, requests, out_dir, aspect=aspect, mode=mode,
+                    subtitles=style, on_progress=report, cancel=cancel, resume=True, finish=finisher,
+                )
+        worker = TaskWorker(limited(self.ctx.governor, job), self)
         worker.progress.connect(lambda fraction, text: (self.clip_progress.setValue(int(fraction * 100)),
                                                         self.status.setText(text)))
         worker.succeeded.connect(lambda files: self._on_clips_done(files, out_dir))
