@@ -1,13 +1,16 @@
-"""Live-запись: запись трансляции в буфер и сохранение последних секунд как ролика."""
+"""Live-запись: запись трансляции в буфер, автоматические клипы по громким моментам и ручной ролик."""
 from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -24,8 +27,9 @@ from ai_video_editor.core.encoders import Encoder
 from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDES, ExportSettings
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.core.live import LiveError, LiveRecorder, LiveState, resolve_stream
+from ai_video_editor.core.live_pipeline import DetectorConfig, LivePipeline, PipelineState
 from ai_video_editor.core.media import MediaError, probe
-from ai_video_editor.core.resources import limited
+from ai_video_editor.core.resources import limited, run_limited
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
 
@@ -38,10 +42,12 @@ STATUS_TITLES = {
 }
 
 
-class _StateBridge(QObject):
-    """Передаёт состояние записи из фонового потока в интерфейс через сигнал Qt."""
+class _Bridge(QObject):
+    """Передаёт состояния и готовые клипы из фоновых потоков в интерфейс через сигналы Qt."""
 
     changed = Signal(object)
+    pipeline = Signal(object)
+    clip = Signal(object)
 
 
 class LivePage(QWidget):
@@ -49,11 +55,14 @@ class LivePage(QWidget):
         super().__init__()
         self.ctx = ctx
         self.recorder: LiveRecorder | None = None
+        self.pipeline: LivePipeline | None = None
         self._resolve_worker: TaskWorker | None = None
         self._clip_worker: TaskWorker | None = None
         self._stop_worker: TaskWorker | None = None
-        self._bridge = _StateBridge(self)
+        self._bridge = _Bridge(self)
         self._bridge.changed.connect(self._on_state)
+        self._bridge.pipeline.connect(self._on_pipeline_state)
+        self._bridge.clip.connect(self._on_auto_clip)
 
         self.url = QLineEdit()
         self.url.setPlaceholderText("Ссылка на трансляцию (Twitch, YouTube Live или прямой HLS/m3u8)")
@@ -70,6 +79,27 @@ class LivePage(QWidget):
         self.clip_len.setRange(3, 600)
         self.clip_len.setSuffix(" с")
         self.clip_len.setValue(30)
+
+        self.auto_enabled = QCheckBox("Искать громкие моменты и делать клипы")
+        self.auto_enabled.setChecked(True)
+        self.pre_roll = QSpinBox()
+        self.pre_roll.setRange(0, 600)
+        self.pre_roll.setSuffix(" с")
+        self.pre_roll.setValue(15)
+        self.post_roll = QSpinBox()
+        self.post_roll.setRange(0, 600)
+        self.post_roll.setSuffix(" с")
+        self.post_roll.setValue(10)
+        self.threshold = QDoubleSpinBox()
+        self.threshold.setRange(1.0, 30.0)
+        self.threshold.setDecimals(1)
+        self.threshold.setSuffix(" dB")
+        self.threshold.setValue(6.0)
+        self.cooldown = QSpinBox()
+        self.cooldown.setRange(5, 3600)
+        self.cooldown.setSuffix(" с")
+        self.cooldown.setValue(30)
+
         self.aspect = QComboBox()
         for key in ASPECTS:
             self.aspect.addItem(key, key)
@@ -91,6 +121,10 @@ class LivePage(QWidget):
         self.start_btn = QPushButton("Начать запись")
         self.start_btn.setObjectName("primary")
         self.start_btn.clicked.connect(self.start_recording)
+        self.pause_btn = QPushButton("Пауза анализа")
+        self.pause_btn.setCheckable(True)
+        self.pause_btn.setEnabled(False)
+        self.pause_btn.toggled.connect(self._toggle_pause)
         self.stop_btn = QPushButton("Остановить")
         self.stop_btn.setObjectName("danger")
         self.stop_btn.setEnabled(False)
@@ -103,6 +137,9 @@ class LivePage(QWidget):
         self.details = QLabel("")
         self.details.setObjectName("hint")
         self.details.setWordWrap(True)
+        self.pipeline_label = QLabel("")
+        self.pipeline_label.setObjectName("hint")
+        self.pipeline_label.setWordWrap(True)
         self.message = QLabel("")
         self.message.setObjectName("hint")
         self.message.setWordWrap(True)
@@ -113,9 +150,26 @@ class LivePage(QWidget):
         form.addRow("Сегмент записи:", self.segment)
         form.addRow("Хранить в буфере:", self.buffer)
 
-        clip = QGroupBox("Ролик из последних секунд")
+        auto = QGroupBox("Автоматические клипы")
+        grid = QGridLayout(auto)
+        grid.addWidget(self.auto_enabled, 0, 0, 1, 4)
+        grid.addWidget(QLabel("Сколько до события:"), 1, 0)
+        grid.addWidget(self.pre_roll, 1, 1)
+        grid.addWidget(QLabel("Сколько после:"), 1, 2)
+        grid.addWidget(self.post_roll, 1, 3)
+        grid.addWidget(QLabel("Порог громкости:"), 2, 0)
+        grid.addWidget(self.threshold, 2, 1)
+        grid.addWidget(QLabel("Пауза между событиями:"), 2, 2)
+        grid.addWidget(self.cooldown, 2, 3)
+        hint = QLabel("Громкий сегмент — это тот, что громче медианы предыдущих не меньше чем на порог. "
+                      "Это эвристика по звуку, не распознавание содержания.")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        grid.addWidget(hint, 3, 0, 1, 4)
+
+        clip = QGroupBox("Ролик из последних секунд (вручную) и формат всех клипов")
         clip_form = QFormLayout(clip)
-        clip_form.addRow("Длина:", self.clip_len)
+        clip_form.addRow("Длина ручного ролика:", self.clip_len)
         clip_form.addRow("Формат:", self.aspect)
         clip_form.addRow("Разрешение:", self.short_side)
         clip_form.addRow("FPS:", self.fps)
@@ -124,28 +178,32 @@ class LivePage(QWidget):
 
         buttons = QHBoxLayout()
         buttons.addWidget(self.start_btn)
+        buttons.addWidget(self.pause_btn)
         buttons.addWidget(self.stop_btn)
         buttons.addStretch(1)
 
         title = QLabel("Live-запись")
         title.setObjectName("title")
-        hint = QLabel(
-            "Запись идёт в буфер на диске сегментами. Ролик собирается из последних секунд без перекодирования всей трансляции. "
+        intro = QLabel(
+            "Запись идёт в буфер на диске сегментами. Громкие моменты превращаются в клипы автоматически "
+            "и попадают в библиотеку. Ролик из последних секунд можно собрать вручную. "
             "Начало клипа совпадает с границей сегмента, поэтому точность около длины сегмента."
         )
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
+        intro.setObjectName("hint")
+        intro.setWordWrap(True)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 24)
         layout.addWidget(title)
-        layout.addWidget(hint)
+        layout.addWidget(intro)
         layout.addWidget(source)
+        layout.addWidget(auto)
+        layout.addWidget(clip)
         layout.addLayout(buttons)
         layout.addWidget(self.status)
         layout.addWidget(self.details)
+        layout.addWidget(self.pipeline_label)
         layout.addWidget(self.message)
-        layout.addWidget(clip)
         layout.addStretch(1)
 
     # Запись
@@ -181,27 +239,79 @@ class LivePage(QWidget):
                 buffer_seconds=int(self.buffer.value()),
                 on_state=self._bridge.changed.emit,
             )
-            self.recorder.start()
+            if self.auto_enabled.isChecked():
+                self.pipeline = self._make_pipeline(folder)
+                self.pipeline.start()
+            else:
+                self.pipeline = None
+                self.recorder.start()
         except (LiveError, OSError) as exc:
+            self.recorder = None
             self._fail(str(exc))
             return
         self.stop_btn.setEnabled(True)
         self.clip_btn.setEnabled(True)
+        self.pause_btn.setEnabled(self.pipeline is not None)
+        self.pause_btn.setChecked(False)
         self.message.setText(f"Папка записи: {folder}")
+
+    def _make_pipeline(self, folder: Path) -> LivePipeline:
+        if self.recorder is None:
+            raise LiveError("Запись не запущена")
+        settings = self._clip_settings()
+        encoder = self.ctx.encoder_for(settings.codec)
+        if encoder is None:
+            raise LiveError("Нет работающего энкодера для выбранного кодека")
+        governor = self.ctx.governor
+        return LivePipeline(
+            self.recorder,
+            folder / "moments",
+            self.ctx.ffmpeg,
+            encoder,
+            settings,
+            pre_roll=float(self.pre_roll.value()),
+            post_roll=float(self.post_roll.value()),
+            detector=DetectorConfig(threshold_db=float(self.threshold.value()),
+                                    cooldown=float(self.cooldown.value())),
+            run_limited=lambda fn: run_limited(governor, fn),
+            on_state=self._bridge.pipeline.emit,
+            on_clip=self._bridge.clip.emit,
+        )
+
+    def _clip_settings(self) -> ExportSettings:
+        return ExportSettings(
+            aspect=self.aspect.currentData(),
+            short_side=int(self.short_side.currentData()),
+            fps=int(self.fps.currentData()),
+            codec=self.codec.currentData(),
+        )
 
     def _fail(self, message: str) -> None:
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
+        self.pause_btn.setEnabled(False)
         self._set_status("failed", message)
+
+    def _toggle_pause(self, paused: bool) -> None:
+        if self.pipeline is None:
+            return
+        if paused:
+            self.pipeline.pause()
+            self.pause_btn.setText("Продолжить анализ")
+        else:
+            self.pipeline.resume()
+            self.pause_btn.setText("Пауза анализа")
 
     def stop_recording(self) -> None:
         if self.recorder is None:
             return
         self.stop_btn.setEnabled(False)
-        recorder = self.recorder
-        worker = TaskWorker(lambda _report, _cancel: recorder.stop(), self)
+        self.pause_btn.setEnabled(False)
+        target = self.pipeline if self.pipeline is not None else self.recorder
+        worker = TaskWorker(lambda _report, _cancel: target.stop(), self)
         worker.finished.connect(self._on_stopped)
         self._stop_worker = worker
+        self.message.setText("Останавливаем запись и дособираем клипы…")
         worker.start()
 
     def _on_stopped(self) -> None:
@@ -218,42 +328,50 @@ class LivePage(QWidget):
         if state.status == "failed":
             self.start_btn.setEnabled(True)
             self.stop_btn.setEnabled(False)
+            self.pause_btn.setEnabled(False)
+
+    def _on_pipeline_state(self, state: PipelineState) -> None:
+        queue = "идёт сборка" if state.rendering else "очередь пуста" if state.pending == 0 else f"в очереди {state.pending}"
+        mode = "анализ на паузе" if state.paused else "анализ идёт"
+        self.pipeline_label.setText(
+            f"{mode} · моментов: {state.moments} · клипов готово: {state.clips_done} · "
+            f"ошибок клипов: {state.clips_failed} · {queue}"
+            + (f"\n{state.last_message}" if state.last_message else "")
+        )
 
     def _set_status(self, key: str, text: str) -> None:
         title = STATUS_TITLES.get(key, "Ожидание адреса" if key == "resolving" else key)
         self.status.setText(f"{title}: {text}" if text and key != "recording" else title)
 
-    # Клип
+    # Клипы
+
+    def _on_auto_clip(self, path) -> None:
+        self._add_to_library(Path(str(path)), f"Автоклип: {Path(str(path)).name}")
 
     def save_clip(self) -> None:
         if self.recorder is None or self._clip_worker is not None:
             return
-        segs = self.recorder.read_index()
-        if not segs:
+        if self.recorder.available_end() <= 0:
             QMessageBox.information(self, "Ролик", "В буфере пока нет записанных сегментов. Подождите несколько секунд.")
             return
-        encoder: Encoder | None = self.ctx.encoder_for(self.codec.currentData())
+        settings = self._clip_settings()
+        encoder: Encoder | None = self.ctx.encoder_for(settings.codec)
         if encoder is None:
             QMessageBox.warning(self, "Ролик", "Нет работающего энкодера для выбранного кодека.")
             return
-        settings = ExportSettings(
-            aspect=self.aspect.currentData(),
-            short_side=int(self.short_side.currentData()),
-            fps=int(self.fps.currentData()),
-            codec=self.codec.currentData(),
-        )
         seconds = float(self.clip_len.value())
+        segs = self.recorder.read_index()
         has_audio = self._has_audio(segs[-1].path)
         out = self.recorder.workdir / f"live_clip_{datetime.now().strftime('%H%M%S')}.mp4"
         recorder = self.recorder
-        ffmpeg, ffprobe = self.ctx.ffmpeg, self.ctx.ffprobe
+        ffmpeg = self.ctx.ffmpeg
 
         def job(report, cancel):
             report(0.1, "Сборка ролика")
             return recorder.clip_last(seconds, out, settings, encoder, ffmpeg, cancel=cancel, has_audio=has_audio)
 
         worker = TaskWorker(limited(self.ctx.governor, job), self)
-        worker.succeeded.connect(lambda path: self._on_clip_done(Path(str(path)), ffprobe))
+        worker.succeeded.connect(lambda path: self._add_to_library(Path(str(path)), "Ролик"))
         worker.failed.connect(lambda msg: QMessageBox.warning(self, "Ролик", msg))
         worker.finished.connect(lambda: setattr(self, "_clip_worker", None))
         self._clip_worker = worker
@@ -268,14 +386,18 @@ class LivePage(QWidget):
         except MediaError:
             return True
 
-    def _on_clip_done(self, path: Path, ffprobe: str) -> None:
+    def _add_to_library(self, path: Path, label: str) -> None:
+        if not self.ctx.ffprobe:
+            self.message.setText(f"{label} готов: {path}. Нет ffprobe, в библиотеку не добавлен.")
+            return
         try:
-            info = probe(path, ffprobe)
+            info = probe(path, self.ctx.ffprobe)
             self.ctx.db.add_library_item(info, "clip", None, path.stat().st_size)
-            self.message.setText(f"Ролик готов и добавлен в библиотеку: {path}")
+            self.message.setText(f"{label} готов и добавлен в библиотеку: {path}")
         except (MediaError, OSError):
-            self.message.setText(f"Ролик готов: {path}. В библиотеку не добавлен.")
+            self.message.setText(f"{label} готов: {path}. В библиотеку не добавлен.")
 
     def shutdown(self) -> None:
-        if self.recorder is not None:
-            self.recorder.stop(timeout=5)
+        target = self.pipeline if self.pipeline is not None else self.recorder
+        if target is not None:
+            target.stop(timeout=5)

@@ -106,3 +106,36 @@ class ResolveTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@requires_ffmpeg
+class LiveReconnectTimelineTests(unittest.TestCase):
+    """Локальный файл заканчивается, и запись переподключается с нуля. Время должно продолжаться."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.clip = self.root / "src.mp4"
+        subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                        "-i", "testsrc=size=160x120:rate=25:duration=5", "-f", "lavfi",
+                        "-i", "sine=frequency=330:duration=5", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        "-g", "25", "-keyint_min", "25", "-sc_threshold", "0", "-c:a", "aac",
+                        "-shortest", str(self.clip)], check=True, timeout=120)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_timeline_keeps_growing_across_restarts(self):
+        rec = LiveRecorder(str(self.clip), self.root / "rec", FFMPEG, segment_seconds=2, buffer_seconds=0,
+                           max_reconnects=3, reconnect_delay=0.2)
+        rec.start()
+        try:
+            self.assertTrue(_wait(lambda: rec.available_end() > 9.0, 60), rec.state)
+        finally:
+            rec.stop()
+        segs = rec.read_index()
+        self.assertGreaterEqual(len(segs), 4)
+        for before, after in zip(segs, segs[1:]):
+            self.assertLessEqual(before.end, after.start + 0.05)  # без наложения и без возврата к нулю
+        self.assertGreater(segs[-1].end, 9.0)
+        self.assertTrue((self.root / "rec" / "timeline.csv").exists())

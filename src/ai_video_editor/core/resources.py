@@ -236,3 +236,12 @@ def limited(governor: ResourceGovernor, func: Callable) -> Callable:
             governor.limiter.release()
 
     return wrapper
+
+
+def run_limited(governor: ResourceGovernor, func: Callable[[], object], cancel=None):
+    """Выполняет обычную функцию в очереди задач: ждёт свободный слот и освобождает его при любом исходе."""
+    governor.limiter.acquire(cancel)
+    try:
+        return func()
+    finally:
+        governor.limiter.release()

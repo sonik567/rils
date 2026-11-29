@@ -8,6 +8,8 @@ ratio (доля первой ячейки). Звук — из выбранног
 """
 from __future__ import annotations
 
+import math
+import subprocess
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,6 +65,11 @@ def _pan(src: SplitSource, layout: str) -> tuple[float, float]:
     return 0.5, {"top": 0.0, "bottom": 1.0}.get(src.focus, 0.5)
 
 
+def shift_pan(value: float, delta: float) -> float:
+    """Сдвиг положения окна обрезки при перетаскивании, в пределах 0..1."""
+    return min(1.0, max(0.0, value + delta))
+
+
 def _even(value: int) -> int:
     return max(2, value - value % 2)
 
@@ -114,6 +121,72 @@ def output_duration(sources: Sequence[SplitSource], duration_mode: str = "shorte
     return min(lengths)
 
 
+def filter_graph(
+    sources: Sequence[SplitSource],
+    layout: str,
+    settings: ExportSettings,
+    audio_index: int = 0,
+    ratio: float = 0.5,
+    duration_mode: str = "shortest",
+    custom_duration: float | None = None,
+    with_audio: bool = True,
+) -> tuple[list[str], list[str], float]:
+    """Входы ffmpeg, цепочки filter_complex и длительность. Общий граф для экспорта и предпросмотра.
+
+    with_audio=False собирает только видео: несвязанный выход аудио ffmpeg не принимает.
+    """
+    validate(sources, layout, audio_index, ratio, duration_mode, custom_duration)
+    width, height = frame_size(settings.aspect, settings.short_side)
+    cells = cell_sizes(layout, width, height, ratio)
+    duration = output_duration(sources, duration_mode, custom_duration)
+    fps = settings.fps
+
+    inputs: list[str] = []
+    graph: list[str] = []
+    input_index = 0
+    chosen = sources[audio_index]
+    for i, (src, (cw, ch)) in enumerate(zip(sources, cells)):
+        # Короткий фрагмент в режимах «длинный» и «своя длительность» повторяется нужное число раз.
+        reps = max(1, math.ceil(duration / src.length - 1e-9)) if src.length < duration - 1e-3 else 1
+        indices = []
+        for _ in range(reps):
+            inputs += ["-ss", f"{src.start:.3f}", "-t", f"{src.length:.3f}", "-i", src.path]
+            indices.append(input_index)
+            input_index += 1
+        if reps > 1:
+            joined = "".join(f"[{k}:v]" for k in indices)
+            graph.append(f"{joined}concat=n={reps}:v=1:a=0,setpts=PTS-STARTPTS[sv{i}]")
+        else:
+            graph.append(f"[{indices[0]}:v]setpts=PTS-STARTPTS[sv{i}]")
+        px, py = _pan(src, layout)
+        sw, sh = _even(round(cw * src.zoom)), _even(round(ch * src.zoom))
+        graph.append(
+            f"[sv{i}]scale={sw}:{sh}:force_original_aspect_ratio=increase,"
+            f"crop={cw}:{ch}:(in_w-out_w)*{px:.4f}:(in_h-out_h)*{py:.4f},setsar=1,fps={fps},"
+            f"format=yuv420p,trim=duration={duration:.3f},setpts=PTS-STARTPTS[v{i}]"
+        )
+        if with_audio and i == audio_index and src.has_audio and not src.muted:
+            if reps > 1:
+                joined = "".join(f"[{k}:a]" for k in indices)
+                graph.append(f"{joined}concat=n={reps}:v=0:a=1[aa{i}]")
+            else:
+                graph.append(f"[{indices[0]}:a]anull[aa{i}]")
+
+    stack = "vstack" if layout == "top_bottom" else "hstack"
+    graph.append(f"[v0][v1]{stack}=inputs=2[vout]")
+
+    if not with_audio:
+        return inputs, graph, duration
+    if chosen.has_audio and not chosen.muted:
+        graph.append(
+            f"[aa{audio_index}]volume={chosen.volume:.3f},atrim=end={duration:.3f},asetpts=PTS-STARTPTS,"
+            f"aresample={AUDIO_RATE},aformat=channel_layouts=stereo[aout]"
+        )
+    else:
+        graph.append(f"anullsrc=r={AUDIO_RATE}:cl=stereo,atrim=end={duration:.3f},asetpts=PTS-STARTPTS[aout]")
+    return inputs, graph, duration
+
+
 def build_args(
     sources: Sequence[SplitSource],
     layout: str,
@@ -127,59 +200,11 @@ def build_args(
     custom_duration: float | None = None,
 ) -> tuple[list[str], float]:
     """Возвращает аргументы ffmpeg и длительность результата."""
-    validate(sources, layout, audio_index, ratio, duration_mode, custom_duration)
+    inputs, graph, duration = filter_graph(sources, layout, settings, audio_index, ratio,
+                                           duration_mode, custom_duration)
     width, height = frame_size(settings.aspect, settings.short_side)
-    cells = cell_sizes(layout, width, height, ratio)
-    duration = output_duration(sources, duration_mode, custom_duration)
-    fps = settings.fps
-
-    import math
-
-    args: list[str] = ["-hide_banner", "-y"]
-    graph: list[str] = []
-    input_index = 0
-    chosen = sources[audio_index]
-    for i, (src, (cw, ch)) in enumerate(zip(sources, cells)):
-        # Короткий фрагмент в режимах «длинный» и «своя длительность» повторяется нужное число раз.
-        reps = max(1, math.ceil(duration / src.length - 1e-9)) if src.length < duration - 1e-3 else 1
-        indices = []
-        for _ in range(reps):
-            args += ["-ss", f"{src.start:.3f}", "-t", f"{src.length:.3f}", "-i", src.path]
-            indices.append(input_index)
-            input_index += 1
-        if reps > 1:
-            joined = "".join(f"[{k}:v]" for k in indices)
-            graph.append(f"{joined}concat=n={reps}:v=1:a=0,setpts=PTS-STARTPTS[sv{i}]")
-            video_src = f"sv{i}"
-        else:
-            graph.append(f"[{indices[0]}:v]setpts=PTS-STARTPTS[sv{i}]")
-            video_src = f"sv{i}"
-        px, py = _pan(src, layout)
-        sw, sh = _even(round(cw * src.zoom)), _even(round(ch * src.zoom))
-        graph.append(
-            f"[{video_src}]scale={sw}:{sh}:force_original_aspect_ratio=increase,"
-            f"crop={cw}:{ch}:(in_w-out_w)*{px:.4f}:(in_h-out_h)*{py:.4f},setsar=1,fps={fps},"
-            f"format=yuv420p,trim=duration={duration:.3f},setpts=PTS-STARTPTS[v{i}]"
-        )
-        if i == audio_index and src.has_audio and not src.muted:
-            if reps > 1:
-                joined = "".join(f"[{k}:a]" for k in indices)
-                graph.append(f"{joined}concat=n={reps}:v=0:a=1[aa{i}]")
-            else:
-                graph.append(f"[{indices[0]}:a]anull[aa{i}]")
-
-    stack = "vstack" if layout == "top_bottom" else "hstack"
-    graph.append(f"[v0][v1]{stack}=inputs=2[vout]")
-
-    if chosen.has_audio and not chosen.muted:
-        graph.append(
-            f"[aa{audio_index}]volume={chosen.volume:.3f},atrim=end={duration:.3f},asetpts=PTS-STARTPTS,"
-            f"aresample={AUDIO_RATE},aformat=channel_layouts=stereo[aout]"
-        )
-    else:
-        graph.append(f"anullsrc=r={AUDIO_RATE}:cl=stereo,atrim=end={duration:.3f},asetpts=PTS-STARTPTS[aout]")
-
-    bitrate = video_bitrate(width, height, fps, settings.codec)
+    args: list[str] = ["-hide_banner", "-y", *inputs]
+    bitrate = video_bitrate(width, height, settings.fps, settings.codec)
     args += [
         "-filter_complex", ";".join(graph),
         "-map", "[vout]", "-map", "[aout]",
@@ -199,6 +224,39 @@ def build_args(
         args += ["-threads", str(int(threads))]
     args.append(str(output))
     return args, duration
+
+
+def render_preview(
+    sources: Sequence[SplitSource],
+    layout: str,
+    settings: ExportSettings,
+    output: Path,
+    ffmpeg: str,
+    at: float = 0.0,
+    ratio: float = 0.5,
+    duration_mode: str = "shortest",
+    custom_duration: float | None = None,
+    audio_index: int = 0,
+) -> Path:
+    """Один кадр результата в PNG: тот же граф, что и при экспорте, без кодирования видео."""
+    inputs, graph, duration = filter_graph(sources, layout, settings, audio_index, ratio,
+                                           duration_mode, custom_duration, with_audio=False)
+    at = min(max(0.0, at), max(0.0, duration - 0.04))
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    args = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *inputs,
+        "-filter_complex", ";".join(graph),
+        "-map", "[vout]", "-ss", f"{at:.3f}", "-frames:v", "1", str(output),
+    ]
+    try:
+        completed = subprocess.run(args, capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SplitError(f"Предпросмотр не построен: {exc}") from exc
+    if completed.returncode != 0 or not output.exists():
+        tail = completed.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["ошибка ffmpeg"]
+        raise SplitError(f"Предпросмотр не построен: {tail[0]}")
+    return output
 
 
 def render_split(

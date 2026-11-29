@@ -5,7 +5,8 @@
 - Запись: ffmpeg копирует поток (-c copy) и режет на сегменты по N секунд. Индекс сегментов
   ведётся в CSV (имя, начало, конец), поэтому клип собирается без перекодирования всего потока.
 - Переподключение: при обрыве ffmpeg перезапускается с той же нумерацией сегментов,
-  до max_reconnects попыток с паузой.
+  до max_reconnects попыток с паузой. Время сегментов от каждой попытки сдвигается на конец
+  предыдущей, а сквозной индекс ведётся в timeline.csv: ffmpeg перезаписывает свой index.csv.
 - Кольцевой буфер: старые сегменты удаляются, когда их суммарная длительность превышает buffer_seconds.
   buffer_seconds=0 — хранить всё.
 - Ограничение: клип начинается с ближайшей границы сегмента с ключевым кадром, поэтому точность
@@ -14,7 +15,6 @@
 from __future__ import annotations
 
 import csv
-import os
 import subprocess
 import threading
 import time
@@ -26,7 +26,8 @@ from ai_video_editor.core.export import ExportSettings, Segment, export
 from ai_video_editor.core.encoders import Encoder
 from ai_video_editor.core.process import Cancelled, _popen_kwargs
 
-INDEX_NAME = "index.csv"
+INDEX_NAME = "index.csv"  # индекс ffmpeg текущей попытки (локальные времена)
+TIMELINE_NAME = "timeline.csv"  # сквозной индекс приложения: имя, начало, конец
 SEGMENT_PATTERN = "seg_%06d.ts"
 
 
@@ -116,6 +117,8 @@ class LiveRecorder:
         self._started_at = 0.0
         self._next_index = 0
         self._lock = threading.Lock()
+        self._known: dict[str, SegmentInfo] = {}  # сквозной индекс: имя файла -> сегмент
+        self._attempt_offset = 0.0  # сдвиг времени текущей попытки ffmpeg
 
     # Управление
 
@@ -172,6 +175,7 @@ class LiveRecorder:
         attempts = 0
         while not self._stop.is_set():
             start_number = self._next_index
+            self._attempt_offset = self._timeline_end()
             try:
                 self._proc = subprocess.Popen(
                     self._ffmpeg_args(start_number),
@@ -228,25 +232,49 @@ class LiveRecorder:
             proc.stderr.close()
         return data.decode("utf-8", "replace").strip()
 
-    def read_index(self) -> list[SegmentInfo]:
+    def _ingest_ffmpeg_index(self) -> None:
+        """Переносит новые строки индекса ffmpeg в сквозной индекс, сдвигая время текущей попытки."""
         path = self.workdir / INDEX_NAME
         if not path.exists():
-            return []
-        out: list[SegmentInfo] = []
-        with path.open(encoding="utf-8", newline="") as fh:
-            for row in csv.reader(fh):
+            return
+        try:
+            with path.open(encoding="utf-8", newline="") as fh:
+                rows = list(csv.reader(fh))
+        except OSError:
+            return
+        with self._lock:
+            for row in rows:
                 if len(row) < 3:
                     continue
+                name = row[0]
+                if name in self._known:
+                    continue
                 try:
-                    start, end = float(row[1]), float(row[2])
+                    local_start, local_end = float(row[1]), float(row[2])
                 except ValueError:
                     continue
-                file_path = self.workdir / row[0]
-                if file_path.exists():
-                    out.append(SegmentInfo(file_path, start, end))
-        return out
+                seg = SegmentInfo(self.workdir / name, self._attempt_offset + local_start,
+                                  self._attempt_offset + local_end)
+                self._known[name] = seg
+                self._append_timeline(name, seg)
+
+    def _append_timeline(self, name: str, seg: SegmentInfo) -> None:
+        with (self.workdir / TIMELINE_NAME).open("a", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerow([name, f"{seg.start:.3f}", f"{seg.end:.3f}"])
+
+    def _timeline_end(self) -> float:
+        with self._lock:
+            return max((seg.end for seg in self._known.values()), default=0.0)
+
+    def read_index(self) -> list[SegmentInfo]:
+        """Сегменты в сквозном времени, которые ещё есть на диске."""
+        with self._lock:
+            segs = [seg for seg in self._known.values() if seg.path.exists()]
+        segs.sort(key=lambda seg: seg.start)
+        return segs
 
     def _refresh(self) -> None:
+        self._ingest_ffmpeg_index()
         segs = self.read_index()
         if segs:
             self._next_index = max(self._next_index, int(segs[-1].path.stem.split("_")[-1]) + 1)
@@ -276,6 +304,11 @@ class LiveRecorder:
 
     # Клипы
 
+    def available_end(self) -> float:
+        """Конец записанного в буфер материала в сквозном времени (0, если ничего нет)."""
+        segs = self.read_index()
+        return segs[-1].end if segs else 0.0
+
     def clip_last(
         self,
         seconds: float,
@@ -287,11 +320,30 @@ class LiveRecorder:
         has_audio: bool = True,
     ) -> Path:
         """Клип из последних seconds секунд записи. Пишет через core.export."""
+        end_time = self.available_end()
+        if end_time <= 0:
+            raise LiveError("В буфере пока нет записанных сегментов")
+        start_time = max(0.0, end_time - seconds)
+        return self.clip_range(start_time, end_time, out, settings, encoder, ffmpeg, cancel=cancel,
+                               has_audio=has_audio)
+
+    def clip_range(
+        self,
+        start_time: float,
+        end_time: float,
+        out: Path,
+        settings: ExportSettings,
+        encoder: Encoder,
+        ffmpeg: str,
+        cancel: threading.Event | None = None,
+        has_audio: bool = True,
+    ) -> Path:
+        """Клип с start_time по end_time в сквозном времени записи. Сегменты, которых уже нет, пропускаются."""
         segs = self.read_index()
         if not segs:
             raise LiveError("В буфере пока нет записанных сегментов")
-        end_time = segs[-1].end
-        start_time = max(0.0, end_time - seconds)
+        if end_time <= start_time:
+            raise LiveError("Конец клипа должен быть позже начала")
         selected: list[Segment] = []
         for seg in segs:
             if seg.end <= start_time or seg.start >= end_time:
