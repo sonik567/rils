@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -33,13 +34,14 @@ from ai_video_editor.core.media import MediaError, probe
 from ai_video_editor.app_platform.paths import cache_dir
 from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
 from ai_video_editor.core.clips import render_subtitled
-from ai_video_editor.core.overlay import make_finisher
+from ai_video_editor.core.overlay import OverlayError, make_finisher
 from ai_video_editor.core.resources import limited
 from ai_video_editor.core.silence import cut_items_for_item
 from ai_video_editor.core.timeline_subtitles import timeline_words
 from ai_video_editor.ui.ad_choice import AdChoice
 from ai_video_editor.ui.subtitle_panel import SubtitlePanel
-from ai_video_editor.core.timeline import Timeline, TimelineError, TimelineItem
+from ai_video_editor.core.timeline import Timeline, TimelineError, TimelineHistory, TimelineItem
+from ai_video_editor.ui.layer_editor import LayerEditor
 from ai_video_editor.storage.db import LibraryItem
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
@@ -84,6 +86,7 @@ class EditorPage(QWidget):
         self.ctx = ctx
         self.timeline = Timeline()
         self.timeline_id: int | None = None
+        self.history = TimelineHistory()
         self._dirty = False
         self._export_worker: TaskWorker | None = None
         self._silence_worker: TaskWorker | None = None
@@ -115,6 +118,12 @@ class EditorPage(QWidget):
         top.addWidget(self.timeline_combo, 1)
         top.addWidget(self.name_edit, 1)
         top.addWidget(self.save_btn)
+        self.undo_btn = QPushButton("↶ Отменить")
+        self.undo_btn.clicked.connect(self.undo)
+        self.redo_btn = QPushButton("↷ Повторить")
+        self.redo_btn.clicked.connect(self.redo)
+        top.addWidget(self.undo_btn)
+        top.addWidget(self.redo_btn)
         top.addWidget(self.delete_btn)
 
         # Источники из библиотеки
@@ -191,6 +200,15 @@ class EditorPage(QWidget):
         right.addWidget(self.items, 1)
         right.addWidget(self.total_label)
         right.addLayout(edit_grid)
+        self.layer_editor = LayerEditor()
+        self.layer_editor.changed.connect(self._on_layers_changed)
+        overlay_box = QGroupBox("Слои поверх монтажа (время — по общей шкале монтажа)")
+        overlay_layout = QVBoxLayout(overlay_box)
+        overlay_layout.addWidget(self.layer_editor)
+        self.overlay_hint = QLabel("Слой без файла (или с ошибкой) не сохраняется, пока не исправлен.")
+        self.overlay_hint.setObjectName("hint")
+        overlay_layout.addWidget(self.overlay_hint)
+        right.addWidget(overlay_box, 1)
 
         # Экспорт
         self.aspect = QComboBox()
@@ -291,17 +309,68 @@ class EditorPage(QWidget):
             self.timeline = Timeline()
             self.timeline_id = None
             self.name_edit.setText("Новый монтаж")
+            self._reset_history()
         else:
             stored = self.ctx.db.get_timeline(int(tid))
             if stored is None:
                 return
             name, data = stored
-            self.timeline = Timeline.from_json(data)
+            try:
+                self.timeline = Timeline.from_json(data)
+            except TimelineError as exc:
+                QMessageBox.warning(self, "Монтаж", str(exc))
+                self.refresh_timelines()
+                return
             self.timeline_id = int(tid)
             self.name_edit.setText(name)
+            self._reset_history()
         self._dirty = False
         self.delete_btn.setEnabled(self.timeline_id is not None)
         self._refresh_items()
+
+    def _checkpoint(self) -> None:
+        """Запоминает монтаж до правки, чтобы её можно было отменить."""
+        self.history.checkpoint(self.timeline)
+        self._update_history_buttons()
+
+    def _reset_history(self) -> None:
+        self.history.clear()
+        self.layer_editor.set_layers(self.timeline.overlays)
+        self._update_history_buttons()
+
+    def _update_history_buttons(self) -> None:
+        self.undo_btn.setEnabled(self.history.can_undo())
+        self.redo_btn.setEnabled(self.history.can_redo())
+
+    def undo(self) -> None:
+        self._apply_history(self.history.undo(self.timeline))
+
+    def redo(self) -> None:
+        self._apply_history(self.history.redo(self.timeline))
+
+    def _apply_history(self, restored: Timeline | None) -> None:
+        if restored is None:
+            return
+        self._player.stop()
+        self.timeline = restored
+        self._mark_dirty()
+        self.layer_editor.set_layers(self.timeline.overlays)
+        self._refresh_items(select=min(self._selected() or 0, len(self.timeline.items) - 1) if self.timeline.items else None)
+
+    def _on_layers_changed(self) -> None:
+        """Слои из редактора попадают в монтаж, только если проходят проверку."""
+        valid = []
+        for layer in self.layer_editor.layers():
+            try:
+                layer.validate()
+            except OverlayError:
+                continue
+            valid.append(layer)
+        if valid == self.timeline.overlays:
+            return
+        self._checkpoint()
+        self.timeline.overlays = valid
+        self._mark_dirty()
 
     def _confirm_discard(self) -> bool:
         answer = QMessageBox.question(self, "Несохранённые изменения",
@@ -334,6 +403,7 @@ class EditorPage(QWidget):
         self.timeline_id = None
         self._dirty = False
         self.name_edit.setText("Новый монтаж")
+        self._reset_history()
         self.refresh_timelines()
         self._refresh_items()
 
@@ -374,6 +444,7 @@ class EditorPage(QWidget):
             QMessageBox.warning(self, "Добавление", "Не удалось определить длительность файла.")
             return
         try:
+            self._checkpoint()
             self.timeline.add(TimelineItem(path=lib.path, kind=kind, start=0.0, end=duration,
                                            has_audio=lib.has_audio, name=lib.name, source_duration=duration))
         except TimelineError as exc:
@@ -400,6 +471,7 @@ class EditorPage(QWidget):
         self._update_buttons()
         self._update_time_label(self._global_position())
         self.export_btn.setEnabled(bool(self.timeline.items) and self._export_worker is None)
+        self._update_history_buttons()
 
     def _selected(self) -> int | None:
         row = self.items.currentRow()
@@ -411,6 +483,7 @@ class EditorPage(QWidget):
             return
         value = self.framing.currentData()
         if value is not None and self.timeline.items[index].framing != value:
+            self._checkpoint()
             self.timeline.items[index].framing = value
             self._mark_dirty()
 
@@ -448,6 +521,7 @@ class EditorPage(QWidget):
             QMessageBox.information(self, "Обрезка", "Поставьте курсор внутри выбранного фрагмента.")
             return
         try:
+            self._checkpoint()
             self.timeline.set_start(index, source_time)
         except TimelineError as exc:
             QMessageBox.warning(self, "Обрезка", str(exc))
@@ -464,6 +538,7 @@ class EditorPage(QWidget):
             QMessageBox.information(self, "Обрезка", "Поставьте курсор внутри выбранного фрагмента.")
             return
         try:
+            self._checkpoint()
             self.timeline.set_end(index, source_time)
         except TimelineError as exc:
             QMessageBox.warning(self, "Обрезка", str(exc))
@@ -473,6 +548,7 @@ class EditorPage(QWidget):
 
     def split_at_playhead(self) -> None:
         try:
+            self._checkpoint()
             self.timeline.split_at(self._global_position())
         except TimelineError as exc:
             QMessageBox.information(self, "Разрез", str(exc))
@@ -485,6 +561,7 @@ class EditorPage(QWidget):
         if index is None:
             return
         self._player.stop()
+        self._checkpoint()
         self.timeline.delete(index)
         self._mark_dirty()
         self._refresh_items(select=min(index, len(self.timeline.items) - 1))
@@ -522,6 +599,7 @@ class EditorPage(QWidget):
             QMessageBox.information(self, "Паузы", "Речь в этом фрагменте не найдена.")
             self._refresh_items(select=index)
             return
+        self._checkpoint()
         self.timeline.replace(index, items)
         self._mark_dirty()
         self.export_status.setText(
@@ -533,6 +611,7 @@ class EditorPage(QWidget):
         index = self._selected()
         if index is None:
             return
+        self._checkpoint()
         self.timeline.move(index, step)
         self._mark_dirty()
         self._refresh_items(select=index + step)
@@ -664,11 +743,10 @@ class EditorPage(QWidget):
         output = self._output_path()
         ffmpeg, ffprobe = self.ctx.ffmpeg, self.ctx.ffprobe
         try:
-            template = self.ad.template()
-        except AdTemplateError as exc:
+            overlay = self.timeline.export_overlay(self.ad.template())
+        except (AdTemplateError, TimelineError) as exc:
             QMessageBox.warning(self, "Экспорт", str(exc))
             return
-        overlay = template
         text_dir = self.ctx.thumbs_dir / "ad_text"
         finisher = make_finisher(overlay, ffmpeg, ffprobe or "ffprobe", encoder, text_dir)
 

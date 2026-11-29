@@ -10,8 +10,11 @@ import json
 from dataclasses import asdict, dataclass, field
 
 from ai_video_editor.core.export import FOCUS_OPTIONS, Segment
+from ai_video_editor.core.overlay import MAX_LAYERS, Layer, OverlayError, OverlayTemplate
 
 MIN_SEGMENT = 0.1  # секунд; короче фрагмент не получается
+SAVE_VERSION = 2  # 1 — только фрагменты; 2 — фрагменты и слои поверх монтажа
+HISTORY_LIMIT = 100  # сколько шагов отмены хранить
 
 
 class TimelineError(ValueError):
@@ -48,6 +51,8 @@ class TimelineItem:
 @dataclass
 class Timeline:
     items: list[TimelineItem] = field(default_factory=list)
+    # Слои поверх готового монтажа. start и end — на общей шкале монтажа, end=None — до конца.
+    overlays: list[Layer] = field(default_factory=list)
 
     # Чтение
 
@@ -150,14 +155,114 @@ class Timeline:
         if not 0 <= index < len(self.items):
             raise TimelineError("Нет такого фрагмента")
 
+    # Слои поверх монтажа
+
+    def add_overlay(self, layer: Layer, index: int | None = None) -> None:
+        self._check_layer(layer)
+        if index is None:
+            self.overlays.append(layer)
+        else:
+            self.overlays.insert(index, layer)
+
+    def replace_overlay(self, index: int, layer: Layer) -> None:
+        self._check_overlay_index(index)
+        self._check_layer(layer)
+        self.overlays[index] = layer
+
+    def delete_overlay(self, index: int) -> None:
+        self._check_overlay_index(index)
+        del self.overlays[index]
+
+    def _check_overlay_index(self, index: int) -> None:
+        if not 0 <= index < len(self.overlays):
+            raise TimelineError("Нет такого слоя")
+
+    def _check_layer(self, layer: Layer) -> None:
+        try:
+            layer.validate()
+        except OverlayError as exc:
+            raise TimelineError(str(exc)) from exc
+        if len(self.overlays) >= MAX_LAYERS:
+            raise TimelineError(f"На монтаже не больше {MAX_LAYERS} слоёв")
+
+    def export_overlay(self, ad: OverlayTemplate | None) -> OverlayTemplate | None:
+        """Слои для экспорта: рекламный шаблон (снизу) и слои монтажа (сверху)."""
+        layers = list(ad.layers) if ad is not None else []
+        layers.extend(self.overlays)
+        if not layers:
+            return None
+        name = ad.name if ad is not None and ad.name else "монтаж"
+        template = OverlayTemplate(name=name, layers=tuple(layers))
+        try:
+            template.validate()
+        except OverlayError as exc:
+            raise TimelineError(f"Слои не помещаются в экспорт: {exc}") from exc
+        return template
+
     # Сохранение
 
     def to_json(self) -> str:
-        return json.dumps({"version": 1, "items": [asdict(i) for i in self.items]}, ensure_ascii=False)
+        return json.dumps({
+            "version": SAVE_VERSION,
+            "items": [asdict(i) for i in self.items],
+            "overlays": [layer.to_dict() for layer in self.overlays],
+        }, ensure_ascii=False)
 
     @classmethod
     def from_json(cls, text: str) -> "Timeline":
-        data = json.loads(text or "{}")
+        try:
+            data = json.loads(text or "{}")
+        except json.JSONDecodeError as exc:
+            raise TimelineError(f"Монтаж повреждён: {exc}") from exc
+        version = data.get("version", 1)
+        if version not in (1, SAVE_VERSION):
+            raise TimelineError(f"Монтаж сохранён новой версией программы: {version}")
         items = [TimelineItem(**raw) for raw in data.get("items", [])]
-        return cls(items=items)
+        overlays: list[Layer] = []
+        for raw in data.get("overlays", []) if version >= 2 else []:
+            try:
+                overlays.append(Layer.from_dict(raw))
+            except (OverlayError, TypeError) as exc:
+                raise TimelineError(f"Слой монтажа повреждён: {exc}") from exc
+        return cls(items=items, overlays=overlays)
+
+    def snapshot(self) -> str:
+        return self.to_json()
+
+
+class TimelineHistory:
+    """Отмена и повтор правок. Хранит полные снимки монтажа: монтаж маленький, так проще и надёжнее."""
+
+    def __init__(self, limit: int = HISTORY_LIMIT) -> None:
+        self.limit = limit
+        self._undo: list[str] = []
+        self._redo: list[str] = []
+
+    def checkpoint(self, timeline: Timeline) -> None:
+        """Вызывается перед правкой: запоминает состояние, к которому можно вернуться."""
+        self._undo.append(timeline.snapshot())
+        del self._undo[:-self.limit]
+        self._redo.clear()
+
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def undo(self, current: Timeline) -> Timeline | None:
+        if not self._undo:
+            return None
+        self._redo.append(current.snapshot())
+        return Timeline.from_json(self._undo.pop())
+
+    def redo(self, current: Timeline) -> Timeline | None:
+        if not self._redo:
+            return None
+        self._undo.append(current.snapshot())
+        return Timeline.from_json(self._redo.pop())
+
+    def clear(self) -> None:
+        self._undo.clear()
+        self._redo.clear()
 
