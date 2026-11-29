@@ -100,7 +100,7 @@ fi
 
 # 5. Тесты ------------------------------------------------------------------
 say "Тесты"
-(cd "$ROOT" && PYTHONPATH=src QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -t . -v) \
+(cd "$ROOT" && PYTHONFAULTHANDLER=1 PYTHONPATH=src QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -t . -v) \
   || die "Тесты не прошли. Пришлите вывод выше."
 ok "Тесты пройдены"
 
