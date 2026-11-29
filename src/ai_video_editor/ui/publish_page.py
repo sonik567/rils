@@ -1,21 +1,30 @@
-"""Публикация: подключение YouTube и TikTok, отправка ролика, история с повтором ошибок."""
+"""Публикация: аккаунты YouTube и TikTok, массовая и запланированная отправка роликов.
+
+Аккаунтов на платформу до 10. Пакет — это ролики × выбранные аккаунты. Задания лежат в таблице
+publications и переживают перезапуск. Отправка идёт по одному заданию за раз; очередь можно
+поставить на паузу. Повторная загрузка того же файла на тот же аккаунт пропускается.
+"""
 from __future__ import annotations
 
-import os
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QUrl, Qt
+from PySide6.QtCore import QDateTime, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDateTimeEdit,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -26,338 +35,503 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.app_platform.paths import data_dir
+from ai_video_editor.core.accounts import PLATFORM_TITLES, AccountError, AccountStore
 from ai_video_editor.core.publish import (
     PRIVACY_TIKTOK,
     PRIVACY_YOUTUBE,
     AppCredentials,
-    PublishError,
-    TokenSet,
+    env_path_override,
+    key_problems,
     load_app_credentials,
-    login,
-    youtube_platform,
-    tiktok_platform,
 )
 from ai_video_editor.core.publish_jobs import run_publish
-from ai_video_editor.core.resources import limited
+from ai_video_editor.core.publish_queue import (
+    PublishSettings,
+    QueueError,
+    can_cancel,
+    can_retry,
+    is_due,
+    pick_next,
+    plan_jobs,
+)
+from ai_video_editor.core.resources import run_limited
+from ai_video_editor.core.secrets_store import SecretStore
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
 
-PLATFORMS = {"youtube": "YouTube Shorts", "tiktok": "TikTok"}
+PLATFORMS = ("youtube", "tiktok")
 STATUS_TITLES = {
     "queued": "в очереди",
-    "processing": "обработка на стороне платформы",
+    "scheduled": "запланировано",
+    "processing": "отправляется",
     "published": "опубликовано",
     "failed": "ошибка",
+    "cancelled": "отменено",
 }
-OAUTH_FILE_HINT = "Ключи приложений: см. docs/OAUTH_SETUP.md. Файл oauth.json в папке данных Rils."
+PRIVACY_TITLES_YT = {"public": "Публичное", "unlisted": "По ссылке", "private": "Личное"}
+PRIVACY_TITLES_TT = {"SELF_ONLY": "Только я", "PUBLIC_TO_EVERYONE": "Всем",
+                     "MUTUAL_FOLLOW_FRIENDS": "Взаимные подписчики", "FOLLOWER_OF_CREATOR": "Подписчики"}
+TICK_MS = 4000
+PAUSE_KEY = "publish_queue_paused"
+TEMPLATES_KEY = "publish_templates"
+DEFAULT_TEMPLATES = [{"name": "Без шаблона", "title": "{name}", "description": ""}]
 
 
 def oauth_file() -> Path:
-    override = os.environ.get("RILS_OAUTH_FILE")
-    return Path(override) if override else data_dir() / "oauth.json"
+    return env_path_override() or data_dir() / "oauth.json"
 
 
 class PublishPage(QWidget):
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self.ctx = ctx
-        self._queue: list[dict] = []
-        self._worker: TaskWorker | None = None
+        self.accounts = AccountStore(ctx.db, SecretStore(data_dir() / "secrets.json"))
         self._login_worker: TaskWorker | None = None
-        self._current: dict | None = None
+        self._worker: TaskWorker | None = None
+        self._current_id: int | None = None
+        self._check_worker: TaskWorker | None = None
 
-        # Аккаунты
-        self.account_labels: dict[str, QLabel] = {}
-        self.account_buttons: dict[str, QPushButton] = {}
-        accounts = QGroupBox("Аккаунты")
-        acc_layout = QVBoxLayout(accounts)
-        for name, title in PLATFORMS.items():
-            row = QHBoxLayout()
-            label = QLabel(title)
-            label.setMinimumWidth(160)
-            state = QLabel("")
-            state.setObjectName("hint")
-            connect = QPushButton("Подключить")
-            connect.clicked.connect(lambda _c=False, n=name: self.login_platform(n))
-            disconnect = QPushButton("Отключить")
-            disconnect.setObjectName("danger")
-            disconnect.clicked.connect(lambda _c=False, n=name: self.logout_platform(n))
-            row.addWidget(label)
-            row.addWidget(state, 1)
-            row.addWidget(connect)
-            row.addWidget(disconnect)
-            acc_layout.addLayout(row)
-            self.account_labels[name] = state
-            self.account_buttons[name] = connect
-            self.account_buttons[name + "_out"] = disconnect
-        self.creds_label = QLabel("")
-        self.creds_label.setObjectName("hint")
-        self.creds_label.setWordWrap(True)
-        acc_layout.addWidget(self.creds_label)
+        # --- аккаунты
+        self.accounts_table = QTableWidget(0, 5)
+        self.accounts_table.setHorizontalHeaderLabels(["Платформа", "Имя", "Канал / профиль", "Статус", "Заметка"])
+        self.accounts_table.verticalHeader().setVisible(False)
+        self.accounts_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.accounts_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.accounts_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.accounts_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.add_btn = QPushButton("Добавить аккаунт…")
+        self.add_btn.clicked.connect(self.add_account)
+        self.login_btn = QPushButton("Войти / войти заново")
+        self.login_btn.clicked.connect(self.login_selected)
+        self.check_btn = QPushButton("Проверить подключение")
+        self.check_btn.clicked.connect(self.check_selected)
+        self.rename_btn = QPushButton("Переименовать…")
+        self.rename_btn.clicked.connect(self.rename_selected)
+        self.disconnect_btn = QPushButton("Отключить")
+        self.disconnect_btn.clicked.connect(self.disconnect_selected)
+        self.remove_btn = QPushButton("Удалить")
+        self.remove_btn.setObjectName("danger")
+        self.remove_btn.clicked.connect(self.remove_selected)
+        self.keys_btn = QPushButton("Проверить ключи приложения")
+        self.keys_btn.clicked.connect(self.refresh_accounts)
+        acc_buttons = QHBoxLayout()
+        for button in (self.add_btn, self.login_btn, self.check_btn, self.rename_btn, self.disconnect_btn,
+                       self.remove_btn):
+            acc_buttons.addWidget(button)
+        acc_buttons.addStretch(1)
+        self.keys_label = QLabel("")
+        self.keys_label.setObjectName("hint")
+        self.keys_label.setWordWrap(True)
+        accounts_box = QGroupBox("Аккаунты (до 10 на платформу)")
+        acc_layout = QVBoxLayout(accounts_box)
+        acc_layout.addWidget(self.accounts_table)
+        acc_layout.addLayout(acc_buttons)
+        keys_row = QHBoxLayout()
+        keys_row.addWidget(self.keys_label, 1)
+        keys_row.addWidget(self.keys_btn)
+        acc_layout.addLayout(keys_row)
 
-        # Публикация
-        self.clip_combo = QComboBox()
-        self.refresh_btn = QPushButton("Обновить список роликов")
-        self.refresh_btn.clicked.connect(self.refresh_clips)
-        self.title_edit = QLineEdit()
-        self.title_edit.setPlaceholderText("Название ролика")
+        # --- пакет
+        self.clip_list = QListWidget()
+        self.clip_list.setMinimumHeight(120)
+        self.acc_list = QListWidget()
+        self.acc_list.setMinimumHeight(120)
+        self.refresh_lists_btn = QPushButton("Обновить списки")
+        self.refresh_lists_btn.clicked.connect(self.refresh_lists)
+        self.template_combo = QComboBox()
+        self.template_combo.currentIndexChanged.connect(self._apply_template)
+        self.save_template_btn = QPushButton("Сохранить шаблон…")
+        self.save_template_btn.clicked.connect(self.save_template)
+        self.title_edit = QLineEdit("{name}")
+        self.title_edit.setPlaceholderText("Название: {name} — имя файла, {n} — номер в пакете")
         self.description = QPlainTextEdit()
-        self.description.setPlaceholderText("Описание (для YouTube добавится #Shorts)")
-        self.description.setFixedHeight(80)
-        self.yt_check = QCheckBox("YouTube Shorts")
-        self.tt_check = QCheckBox("TikTok")
+        self.description.setPlaceholderText("Описание. Для YouTube метка #Shorts добавится сама.")
+        self.description.setFixedHeight(70)
         self.yt_privacy = QComboBox()
         for key in PRIVACY_YOUTUBE:
-            self.yt_privacy.addItem({"public": "Публичное", "unlisted": "По ссылке", "private": "Личное"}[key], key)
+            self.yt_privacy.addItem(PRIVACY_TITLES_YT[key], key)
         self.yt_privacy.setCurrentIndex(self.yt_privacy.findData("private"))
         self.tt_privacy = QComboBox()
-        titles = {"SELF_ONLY": "Только я", "PUBLIC_TO_EVERYONE": "Всем", "MUTUAL_FOLLOW_FRIENDS": "Взаимные подписчики",
-                  "FOLLOWER_OF_CREATOR": "Подписчики"}
         for key in PRIVACY_TIKTOK:
-            self.tt_privacy.addItem(titles[key], key)
+            self.tt_privacy.addItem(PRIVACY_TITLES_TT[key], key)
         self.tt_privacy.setCurrentIndex(self.tt_privacy.findData("SELF_ONLY"))
-        self.tt_hint = QLabel("Неаудированное приложение TikTok публикует только с видимостью «Только я». Публичная публикация требует аудита TikTok.")
+        self.schedule_check = QCheckBox("Запланировать на время:")
+        self.schedule_when = QDateTimeEdit(QDateTime.currentDateTime().addSecs(3600))
+        self.schedule_when.setCalendarPopup(True)
+        self.schedule_when.setDisplayFormat("dd.MM.yyyy HH:mm")
+        self.schedule_when.setEnabled(False)
+        self.schedule_check.toggled.connect(self.schedule_when.setEnabled)
+        self.tt_hint = QLabel("Неаудированное приложение TikTok публикует только с видимостью «Только я». "
+                              "Публичная публикация требует аудита TikTok.")
         self.tt_hint.setObjectName("hint")
         self.tt_hint.setWordWrap(True)
-        self.publish_btn = QPushButton("Опубликовать")
-        self.publish_btn.setObjectName("primary")
-        self.publish_btn.clicked.connect(self.publish)
-        self.publish_status = QLabel("")
-        self.publish_status.setObjectName("hint")
-        self.publish_status.setWordWrap(True)
+        self.enqueue_btn = QPushButton("Добавить в очередь")
+        self.enqueue_btn.setObjectName("primary")
+        self.enqueue_btn.clicked.connect(self.enqueue)
+        self.pack_status = QLabel("")
+        self.pack_status.setObjectName("hint")
+        self.pack_status.setWordWrap(True)
 
-        form_box = QGroupBox("Публикация ролика")
-        form = QFormLayout(form_box)
-        clip_row = QHBoxLayout()
-        clip_row.addWidget(self.clip_combo, 1)
-        clip_row.addWidget(self.refresh_btn)
-        form.addRow("Ролик:", clip_row)
-        form.addRow("Название:", self.title_edit)
-        form.addRow("Описание:", self.description)
-        targets = QHBoxLayout()
-        targets.addWidget(self.yt_check)
-        targets.addWidget(self.yt_privacy)
-        targets.addWidget(self.tt_check)
-        targets.addWidget(self.tt_privacy)
-        targets.addStretch(1)
-        form.addRow("Куда:", targets)
-        form.addRow(self.tt_hint)
-        form.addRow(self.publish_btn)
-        form.addRow(self.publish_status)
+        pack_box = QGroupBox("Пакет публикации")
+        pack = QFormLayout(pack_box)
+        tpl_row = QHBoxLayout()
+        tpl_row.addWidget(self.template_combo, 1)
+        tpl_row.addWidget(self.save_template_btn)
+        lists_row = QHBoxLayout()
+        clips_col = QVBoxLayout()
+        clips_col.addWidget(QLabel("Ролики из библиотеки (отметьте):"))
+        clips_col.addWidget(self.clip_list)
+        acc_col = QVBoxLayout()
+        acc_col.addWidget(QLabel("Аккаунты (отметьте):"))
+        acc_col.addWidget(self.acc_list)
+        lists_row.addLayout(clips_col, 1)
+        lists_row.addLayout(acc_col, 1)
+        pack.addRow("Шаблон:", tpl_row)
+        pack.addRow(lists_row)
+        pack.addRow("Название:", self.title_edit)
+        pack.addRow("Описание:", self.description)
+        privacy_row = QHBoxLayout()
+        privacy_row.addWidget(QLabel("YouTube:"))
+        privacy_row.addWidget(self.yt_privacy)
+        privacy_row.addWidget(QLabel("TikTok:"))
+        privacy_row.addWidget(self.tt_privacy)
+        privacy_row.addStretch(1)
+        pack.addRow("Видимость:", privacy_row)
+        schedule_row = QHBoxLayout()
+        schedule_row.addWidget(self.schedule_check)
+        schedule_row.addWidget(self.schedule_when)
+        schedule_row.addStretch(1)
+        pack.addRow("Время:", schedule_row)
+        pack.addRow(self.tt_hint)
+        pack.addRow(self.enqueue_btn)
+        pack.addRow(self.pack_status)
 
-        # История
-        self.history = QTableWidget(0, 5)
-        self.history.setHorizontalHeaderLabels(["Дата", "Платформа", "Название", "Статус", "Результат"])
-        self.history.verticalHeader().setVisible(False)
-        self.history.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.history.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.history.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # --- очередь
+        self.queue_table = QTableWidget(0, 6)
+        self.queue_table.setHorizontalHeaderLabels(["Когда", "Аккаунт", "Ролик", "Название", "Статус", "Результат"])
+        self.queue_table.verticalHeader().setVisible(False)
+        self.queue_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.queue_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.pause_btn = QPushButton("Пауза очереди")
+        self.pause_btn.setCheckable(True)
+        self.pause_btn.toggled.connect(self._toggle_pause)
+        self.cancel_btn = QPushButton("Отменить выбранное")
+        self.cancel_btn.clicked.connect(self.cancel_selected)
         self.retry_btn = QPushButton("Повторить выбранное")
         self.retry_btn.clicked.connect(self.retry_selected)
         self.open_btn = QPushButton("Открыть в браузере")
         self.open_btn.clicked.connect(self.open_selected)
-        self.refresh_history_btn = QPushButton("Обновить историю")
-        self.refresh_history_btn.clicked.connect(self.refresh_history)
-        hist_buttons = QHBoxLayout()
-        hist_buttons.addWidget(self.retry_btn)
-        hist_buttons.addWidget(self.open_btn)
-        hist_buttons.addWidget(self.refresh_history_btn)
-        hist_buttons.addStretch(1)
-        history_box = QGroupBox("История публикаций")
-        hist_layout = QVBoxLayout(history_box)
-        hist_layout.addWidget(self.history, 1)
-        hist_layout.addLayout(hist_buttons)
+        self.refresh_queue_btn = QPushButton("Обновить")
+        self.refresh_queue_btn.clicked.connect(self.refresh_queue)
+        q_buttons = QHBoxLayout()
+        for button in (self.pause_btn, self.cancel_btn, self.retry_btn, self.open_btn, self.refresh_queue_btn):
+            q_buttons.addWidget(button)
+        q_buttons.addStretch(1)
+        self.queue_status = QLabel("")
+        self.queue_status.setObjectName("hint")
+        self.queue_status.setWordWrap(True)
+        queue_box = QGroupBox("Очередь и история")
+        q_layout = QVBoxLayout(queue_box)
+        q_layout.addWidget(self.queue_table, 1)
+        q_layout.addLayout(q_buttons)
+        q_layout.addWidget(self.queue_status)
 
         title = QLabel("Публикация")
         title.setObjectName("title")
-        hint = QLabel("Ролики отправляются в YouTube Shorts и TikTok через официальные API. Токены хранятся в базе приложения на этом компьютере.")
+        hint = QLabel("Ролики уходят в YouTube Shorts и TikTok через официальные API. Токены хранятся в файле "
+                      "с правами только для вашей учётной записи, не в базе и не в репозитории.")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 24)
         layout.addWidget(title)
         layout.addWidget(hint)
-        layout.addWidget(accounts)
-        layout.addWidget(form_box)
-        layout.addWidget(history_box, 1)
+        layout.addWidget(accounts_box)
+        layout.addWidget(pack_box)
+        layout.addWidget(queue_box, 1)
 
-        self.refresh_clips()
+        self._ticker = QTimer(self)
+        self._ticker.timeout.connect(self._tick)
+        self._ticker.start(TICK_MS)
+
+        self._recover_interrupted()
+        self.accounts.migrate_legacy()
+        self.load_templates()
         self.refresh_accounts()
-        self.refresh_history()
+        self.refresh_lists()
+        self.refresh_queue()
+        self.pause_btn.setChecked(bool(self.ctx.db.get_setting(PAUSE_KEY, False)))
 
-    # Аккаунты
+    # --- ключи и аккаунты
 
-    def credentials(self, platform: str) -> AppCredentials | None:
+    def _creds(self, platform: str) -> AppCredentials | None:
         return load_app_credentials(oauth_file()).get(platform)
 
-    def tokens(self, platform: str) -> TokenSet | None:
-        stored = self.ctx.db.get_setting(f"oauth_{platform}")
-        return TokenSet.from_dict(stored) if stored else None
-
     def refresh_accounts(self) -> None:
-        creds = load_app_credentials(oauth_file())
-        for name in PLATFORMS:
-            tokens = self.tokens(name)
-            if tokens and tokens.access_token:
-                state = "подключено" + (f" · {tokens.open_id}" if tokens.open_id else "")
-            else:
-                state = "не подключено"
-            self.account_labels[name].setText(state)
-            self.account_buttons[name].setEnabled(name in creds and self._login_worker is None)
-            self.account_buttons[name + "_out"].setEnabled(bool(tokens and tokens.access_token))
-        missing = [PLATFORMS[n] for n in PLATFORMS if n not in creds]
-        self.creds_label.setText(
-            f"Ключи приложений не найдены для: {', '.join(missing)}. {OAUTH_FILE_HINT}" if missing
-            else f"Ключи приложений найдены: {oauth_file()}"
-        )
+        rows = self.accounts.list()
+        self.accounts_table.setRowCount(len(rows))
+        for r, acc in enumerate(rows):
+            values = [PLATFORM_TITLES[acc.platform], acc.name, acc.remote_name or "—",
+                      acc.status_title, acc.error or ""]
+            for c, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setData(Qt.ItemDataRole.UserRole, acc.id)
+                self.accounts_table.setItem(r, c, item)
+        problems = key_problems(oauth_file())
+        if problems:
+            self.keys_label.setText("\n".join(p.message() for p in problems.values()))
+        else:
+            self.keys_label.setText(f"Ключи приложений на месте: {oauth_file()}")
+        busy = self._login_worker is not None or self._check_worker is not None
+        self.login_btn.setEnabled(not busy)
+        self.check_btn.setEnabled(not busy)
 
-    def login_platform(self, name: str) -> None:
-        creds = self.credentials(name)
-        if creds is None:
-            QMessageBox.information(self, "Подключение", f"Ключи для {PLATFORMS[name]} не заданы.\n\n{OAUTH_FILE_HINT}")
+    def _selected_account(self):
+        row = self.accounts_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "Аккаунты", "Выберите аккаунт в таблице.")
+            return None
+        return self.accounts.get(int(self.accounts_table.item(row, 0).data(Qt.ItemDataRole.UserRole)))
+
+    def add_account(self) -> None:
+        platform_title, ok = QInputDialog.getItem(self, "Новый аккаунт", "Платформа:",
+                                                  [PLATFORM_TITLES[p] for p in PLATFORMS], 0, False)
+        if not ok:
             return
-        platform = youtube_platform() if name == "youtube" else tiktok_platform()
+        platform = PLATFORMS[[PLATFORM_TITLES[p] for p in PLATFORMS].index(platform_title)]
+        name, ok = QInputDialog.getText(self, "Новый аккаунт", "Имя аккаунта (для вас, например «Основной»):")
+        if not ok:
+            return
+        try:
+            acc = self.accounts.add(platform, name)
+        except AccountError as exc:
+            QMessageBox.warning(self, "Аккаунт", str(exc))
+            return
+        self.refresh_accounts()
+        self._start_login(acc.id)
+
+    def login_selected(self) -> None:
+        acc = self._selected_account()
+        if acc is not None:
+            self._start_login(acc.id)
+
+    def _start_login(self, account_id: int) -> None:
+        acc = self.accounts.get(account_id)
+        creds = self._creds(acc.platform)
+        if creds is None:
+            problem = key_problems(oauth_file()).get(acc.platform)
+            QMessageBox.information(self, "Вход", problem.message() if problem else "Ключи не найдены.")
+            return
+        if self._login_worker is not None:
+            return
 
         def job(_report, _cancel):
-            return login(platform, creds, lambda url: QDesktopServices.openUrl(QUrl(url)), timeout=180)
+            return self.accounts.login(account_id, creds, lambda url: QDesktopServices.openUrl(QUrl(url)),
+                                       timeout=180)
 
         worker = TaskWorker(job, self)
-        worker.succeeded.connect(lambda tokens: self._on_logged_in(name, tokens))
-        worker.failed.connect(lambda msg: QMessageBox.warning(self, "Подключение", msg))
+        worker.succeeded.connect(lambda result: self.publish_status_text(
+            f"«{result.name}»: {result.status_title}" + (f" — {result.error}" if result.error else "")))
+        worker.failed.connect(lambda msg: QMessageBox.warning(self, "Вход", msg))
         worker.finished.connect(self._on_login_finished)
         self._login_worker = worker
-        self.publish_status.setText(f"Откройте браузер и разрешите доступ для {PLATFORMS[name]}…")
+        self.publish_status_text(f"Откройте браузер и разрешите доступ для «{acc.name}»…")
         self.refresh_accounts()
         worker.start()
-
-    def _on_logged_in(self, name: str, tokens: object) -> None:
-        self.ctx.db.set_setting(f"oauth_{name}", tokens.to_dict())  # type: ignore[attr-defined]
-        self.publish_status.setText(f"{PLATFORMS[name]} подключён")
 
     def _on_login_finished(self) -> None:
         self._login_worker = None
         self.refresh_accounts()
+        self.refresh_lists()
 
-    def logout_platform(self, name: str) -> None:
-        answer = QMessageBox.question(self, "Отключение", f"Отключить {PLATFORMS[name]} на этом компьютере?")
-        if answer == QMessageBox.StandardButton.Yes:
-            self.ctx.db.set_setting(f"oauth_{name}", {})
-            self.refresh_accounts()
-
-    # Ролики
-
-    def refresh_clips(self) -> None:
-        current = self.clip_combo.currentData()
-        self.clip_combo.clear()
-        for item in self.ctx.db.list_library():
-            if item.kind == "video":
-                self.clip_combo.addItem(f"{item.name}  ({item.category})", item.path)
-        index = self.clip_combo.findData(current)
-        if index >= 0:
-            self.clip_combo.setCurrentIndex(index)
-
-    # Публикация
-
-    def publish(self) -> None:
-        if self._worker is not None:
-            QMessageBox.information(self, "Публикация", "Дождитесь окончания текущей отправки.")
+    def check_selected(self) -> None:
+        acc = self._selected_account()
+        if acc is None or self._check_worker is not None:
             return
-        path = self.clip_combo.currentData()
-        if not path or not Path(path).exists():
-            QMessageBox.information(self, "Публикация", "Выберите ролик из библиотеки. Файл должен существовать на диске.")
-            return
-        targets = []
-        if self.yt_check.isChecked():
-            targets.append("youtube")
-        if self.tt_check.isChecked():
-            targets.append("tiktok")
-        if not targets:
-            QMessageBox.information(self, "Публикация", "Отметьте, куда публиковать.")
-            return
-        title = self.title_edit.text().strip() or Path(str(path)).stem
-        description = self.description.toPlainText().strip()
-        for name in targets:
-            if self.tokens(name) is None or not (self.tokens(name).access_token):  # type: ignore[union-attr]
-                QMessageBox.information(self, "Публикация", f"Сначала подключите {PLATFORMS[name]}.")
-                return
-        for name in targets:
-            if name == "youtube":
-                text = description if "#Shorts" in description else (description + "\n#Shorts").strip()
-                privacy = self.yt_privacy.currentData()
-            else:
-                text = description
-                privacy = self.tt_privacy.currentData()
-            pid = self.ctx.db.add_publication(name, str(path), title, text, privacy)
-            self._queue.append({"id": pid, "platform": name, "path": str(path), "title": title,
-                                "description": text, "privacy": privacy})
-        self.refresh_history()
-        self._run_next()
+        creds = self._creds(acc.platform)
+        accounts = self.accounts
 
-    def _run_next(self) -> None:
-        if self._worker is not None or not self._queue:
-            return
-        job = self._queue.pop(0)
-        self._current = job
-        tokens = self.tokens(job["platform"])
-        creds = self.credentials(job["platform"])
-        self.ctx.db.update_publication(job["id"], status="processing", attempts=self._attempts(job["id"]) + 1)
-        self.refresh_history()
-        self.publish_status.setText(f"{PLATFORMS[job['platform']]}: отправка «{job['title']}»")
+        def job(_report, _cancel):
+            return accounts.check(acc.id, creds)
 
-        def run(report, cancel):
-            if tokens is None:
-                raise PublishError("Нет токенов: подключите аккаунт")
-            return run_publish(job["platform"], tokens, creds, Path(job["path"]), job["title"],
-                               job["description"], job["privacy"], report, cancel)
-
-        worker = TaskWorker(limited(self.ctx.governor, run), self)
-        worker.progress.connect(lambda fraction, text: self.publish_status.setText(
-            f"{PLATFORMS[job['platform']]}: {text} {int(fraction * 100)}%"))
-        worker.succeeded.connect(self._on_published)
-        worker.failed.connect(self._on_failed)
-        worker.cancelled.connect(lambda: self._on_failed_message("Отменено"))
-        worker.finished.connect(self._on_job_finished)
-        self._worker = worker
+        worker = TaskWorker(job, self)
+        worker.succeeded.connect(lambda result: self.publish_status_text(
+            f"«{result.name}»: {result.status_title}" + (f" — {result.error}" if result.error else "")))
+        worker.failed.connect(lambda msg: QMessageBox.warning(self, "Проверка", msg))
+        worker.finished.connect(self._on_check_finished)
+        self._check_worker = worker
+        self.publish_status_text(f"Проверяем «{acc.name}»…")
         worker.start()
 
-    def _attempts(self, publication_id: int) -> int:
-        row = self.ctx.db.get_publication(publication_id)
-        return int(row["attempts"]) if row else 0
+    def _on_check_finished(self) -> None:
+        self._check_worker = None
+        self.refresh_accounts()
+        self.refresh_lists()
 
-    def _on_published(self, result: object) -> None:
-        job = self._current
-        if job is None:
+    def rename_selected(self) -> None:
+        acc = self._selected_account()
+        if acc is None:
             return
-        self.ctx.db.set_setting(f"oauth_{result.platform}", result.tokens.to_dict())  # type: ignore[attr-defined]
-        self.ctx.db.update_publication(job["id"], status=result.status,  # type: ignore[attr-defined]
-                                       remote_id=result.remote_id, error="")  # type: ignore[attr-defined]
-        self.publish_status.setText(f"{PLATFORMS[job['platform']]}: готово")
+        name, ok = QInputDialog.getText(self, "Переименовать", "Новое имя:", text=acc.name)
+        if not ok:
+            return
+        try:
+            self.accounts.rename(acc.id, name)
+        except AccountError as exc:
+            QMessageBox.warning(self, "Переименование", str(exc))
+            return
+        self.refresh_accounts()
+        self.refresh_lists()
 
-    def _on_failed(self, message: str) -> None:
-        self._on_failed_message(message)
+    def disconnect_selected(self) -> None:
+        acc = self._selected_account()
+        if acc is None:
+            return
+        answer = QMessageBox.question(self, "Отключение",
+                                      f"Отключить «{acc.name}»? Токены будут удалены с этого компьютера. "
+                                      "Аккаунт останется в списке, его можно подключить заново.")
+        if answer == QMessageBox.StandardButton.Yes:
+            self.accounts.disconnect(acc.id)
+            self.refresh_accounts()
+            self.refresh_lists()
 
-    def _on_failed_message(self, message: str) -> None:
-        job = self._current
-        if job is not None:
-            self.ctx.db.update_publication(job["id"], status="failed", error=message)
-        self.publish_status.setText(f"Ошибка: {message}")
+    def remove_selected(self) -> None:
+        acc = self._selected_account()
+        if acc is None:
+            return
+        answer = QMessageBox.question(self, "Удаление",
+                                      f"Удалить «{acc.name}» из приложения? История публикаций останется.")
+        if answer == QMessageBox.StandardButton.Yes:
+            self.accounts.remove(acc.id)
+            self.refresh_accounts()
+            self.refresh_lists()
 
-    def _on_job_finished(self) -> None:
-        self._worker = None
-        self._current = None
-        self.refresh_history()
-        self._run_next()
+    # --- списки пакета
 
-    # История
+    def refresh_lists(self) -> None:
+        checked_clips = set(self._checked(self.clip_list))
+        self.clip_list.clear()
+        for item in self.ctx.db.list_library():
+            if item.kind != "video":
+                continue
+            entry = QListWidgetItem(f"{item.name}  ({item.category})")
+            entry.setData(Qt.ItemDataRole.UserRole, item.path)
+            entry.setFlags(entry.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            entry.setCheckState(Qt.CheckState.Checked if item.path in checked_clips else Qt.CheckState.Unchecked)
+            self.clip_list.addItem(entry)
+        checked_accounts = set(self._checked(self.acc_list))
+        self.acc_list.clear()
+        for acc in self.accounts.list():
+            usable = acc.has_tokens and acc.status in ("checked", "connected")
+            label = f"{PLATFORM_TITLES[acc.platform]} · {acc.name} · {acc.status_title}"
+            entry = QListWidgetItem(label)
+            entry.setData(Qt.ItemDataRole.UserRole, acc.id)
+            entry.setFlags(Qt.ItemFlag.ItemIsUserCheckable | (Qt.ItemFlag.ItemIsEnabled if usable else Qt.ItemFlag.NoItemFlags))
+            entry.setCheckState(Qt.CheckState.Checked if acc.id in checked_accounts and usable else Qt.CheckState.Unchecked)
+            self.acc_list.addItem(entry)
 
-    def refresh_history(self) -> None:
+    @staticmethod
+    def _checked(widget: QListWidget) -> list:
+        out = []
+        for i in range(widget.count()):
+            item = widget.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                out.append(item.data(Qt.ItemDataRole.UserRole))
+        return out
+
+    # --- шаблоны
+
+    def load_templates(self) -> None:
+        templates = self.ctx.db.get_setting(TEMPLATES_KEY, None) or DEFAULT_TEMPLATES
+        self.template_combo.blockSignals(True)
+        self.template_combo.clear()
+        for tpl in templates:
+            self.template_combo.addItem(str(tpl.get("name", "Шаблон")), tpl)
+        self.template_combo.blockSignals(False)
+        self._apply_template(0)
+
+    def _apply_template(self, index: int) -> None:
+        tpl = self.template_combo.itemData(index) if index >= 0 else None
+        if not tpl:
+            return
+        self.title_edit.setText(str(tpl.get("title", "{name}")))
+        self.description.setPlainText(str(tpl.get("description", "")))
+
+    def save_template(self) -> None:
+        name, ok = QInputDialog.getText(self, "Шаблон", "Имя шаблона:")
+        if not ok or not name.strip():
+            return
+        templates = [t for t in (self.ctx.db.get_setting(TEMPLATES_KEY, None) or DEFAULT_TEMPLATES)
+                     if t.get("name") != name.strip()]
+        templates.append({"name": name.strip(), "title": self.title_edit.text(),
+                          "description": self.description.toPlainText()})
+        self.ctx.db.set_setting(TEMPLATES_KEY, templates)
+        self.load_templates()
+        index = self.template_combo.findText(name.strip())
+        self.template_combo.setCurrentIndex(max(0, index))
+
+    # --- постановка в очередь
+
+    def enqueue(self) -> None:
+        clip_paths = [str(p) for p in self._checked(self.clip_list)]
+        account_ids = [int(a) for a in self._checked(self.acc_list)]
+        if not clip_paths:
+            QMessageBox.information(self, "Пакет", "Отметьте хотя бы один ролик.")
+            return
+        if not account_ids:
+            QMessageBox.information(self, "Пакет", "Отметьте хотя бы один подключённый аккаунт.")
+            return
+        when = ""
+        if self.schedule_check.isChecked():
+            when = self.schedule_when.dateTime().toPython().isoformat(timespec="seconds")
+        settings = PublishSettings(
+            title_template=self.title_edit.text().strip() or "{name}",
+            description_template=self.description.toPlainText().strip(),
+            youtube_privacy=self.yt_privacy.currentData(),
+            tiktok_privacy=self.tt_privacy.currentData(),
+            scheduled_at=when,
+        )
+        accounts = [self.accounts.get(a) for a in account_ids]
+        db = self.ctx.db
+        try:
+            jobs, batch = plan_jobs(
+                [Path(p) for p in clip_paths], accounts, settings, datetime.now(),
+                find_duplicate=lambda a, h: db.find_publication_by_hash(a, h),
+            )
+        except QueueError as exc:
+            QMessageBox.warning(self, "Пакет", str(exc))
+            return
+        fresh = [j for j in jobs if not j.duplicate_of]
+        skipped = len(jobs) - len(fresh)
+        if skipped:
+            answer = QMessageBox.question(
+                self, "Повторная загрузка",
+                f"{skipped} из {len(jobs)} заданий пропущены: этот ролик уже отправлен на этот аккаунт. "
+                "Поставить в очередь остальные?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        for job in fresh:
+            db.add_publication(job.platform, job.clip_path, job.title, job.description, job.privacy,
+                               account_id=job.account_id, file_hash=job.file_hash,
+                               scheduled_at=job.scheduled_at, batch_id=batch, status=job.status)
+        self.pack_status.setText(f"В очередь добавлено: {len(fresh)}. Пропущено дубликатов: {skipped}.")
+        self.refresh_queue()
+        self._tick()
+
+    # --- очередь
+
+    def refresh_queue(self) -> None:
         rows = self.ctx.db.list_publications()
-        self.history.setRowCount(len(rows))
+        self.queue_table.setRowCount(len(rows))
+        names = {a.id: a.name for a in self.accounts.list()}
         for r, row in enumerate(rows):
-            when = row["created_at"][:16].replace("T", " ")
+            when = row["scheduled_at"] or row["created_at"]
+            when = when[:16].replace("T", " ")
             values = [
                 when,
-                PLATFORMS.get(row["platform"], row["platform"]),
+                names.get(int(row["account_id"]), PLATFORM_TITLES.get(row["platform"], row["platform"])),
+                Path(row["file_path"]).name,
                 row["title"],
                 STATUS_TITLES.get(row["status"], row["status"]),
                 row["error"] or row["remote_id"],
@@ -365,39 +539,153 @@ class PublishPage(QWidget):
             for c, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 item.setData(Qt.ItemDataRole.UserRole, int(row["id"]))
-                self.history.setItem(r, c, item)
+                self.queue_table.setItem(r, c, item)
+        self.queue_status.setText(self._summary(rows))
 
-    def _selected_row(self):
-        row = self.history.currentRow()
+    @staticmethod
+    def _summary(rows) -> str:
+        counts: dict[str, int] = {}
+        for row in rows:
+            counts[row["status"]] = counts.get(row["status"], 0) + 1
+        parts = [f"{STATUS_TITLES.get(k, k)}: {v}" for k, v in counts.items()]
+        return "Всего заданий: " + (", ".join(parts) if parts else "нет")
+
+    def _selected_publication(self):
+        row = self.queue_table.currentRow()
         if row < 0:
             return None
-        return self.ctx.db.get_publication(int(self.history.item(row, 0).data(Qt.ItemDataRole.UserRole)))
+        return self.ctx.db.get_publication(int(self.queue_table.item(row, 0).data(Qt.ItemDataRole.UserRole)))
 
-    def retry_selected(self) -> None:
-        row = self._selected_row()
+    def _toggle_pause(self, paused: bool) -> None:
+        self.ctx.db.set_setting(PAUSE_KEY, bool(paused))
+        self.pause_btn.setText("Продолжить очередь" if paused else "Пауза очереди")
+        self.publish_status_text("Очередь на паузе" if paused else "Очередь работает")
+        if not paused:
+            self._tick()
+
+    def cancel_selected(self) -> None:
+        row = self._selected_publication()
         if row is None:
             return
-        if row["status"] != "failed":
-            QMessageBox.information(self, "Повтор", "Повторять можно только публикации с ошибкой.")
+        if self._worker is not None and self._current_id == int(row["id"]):
+            self._worker.request_cancel()
+            self.publish_status_text("Отменяем текущую отправку…")
+            return
+        if not can_cancel(row["status"]):
+            QMessageBox.information(self, "Отмена", "Отменить можно задания в очереди или запланированные.")
+            return
+        self.ctx.db.update_publication(int(row["id"]), status="cancelled", error="Отменено пользователем")
+        self.refresh_queue()
+
+    def retry_selected(self) -> None:
+        row = self._selected_publication()
+        if row is None:
+            return
+        if not can_retry(row["status"]):
+            QMessageBox.information(self, "Повтор", "Повторять можно задания с ошибкой или отменённые.")
             return
         if not Path(row["file_path"]).exists():
             QMessageBox.warning(self, "Повтор", "Файл ролика не найден на диске.")
             return
-        self._queue.append({"id": int(row["id"]), "platform": row["platform"], "path": row["file_path"],
-                            "title": row["title"], "description": row["description"], "privacy": row["privacy"]})
         self.ctx.db.update_publication(int(row["id"]), status="queued", error="")
-        self.refresh_history()
-        self._run_next()
+        self.refresh_queue()
+        self._tick()
 
     def open_selected(self) -> None:
-        row = self._selected_row()
+        row = self._selected_publication()
         if row is None or not row["remote_id"]:
             return
         if row["platform"] == "youtube":
             QDesktopServices.openUrl(QUrl(f"https://youtube.com/shorts/{row['remote_id']}"))
 
+    def _recover_interrupted(self) -> None:
+        """Задания, которые были в отправке при закрытии приложения, помечаем ошибкой."""
+        for row in self.ctx.db.list_publications(limit=1000):
+            if row["status"] == "processing":
+                self.ctx.db.update_publication(int(row["id"]), status="failed",
+                                               error="Прервано: приложение закрыли во время отправки")
+
+    # --- планировщик и отправка
+
+    def _tick(self) -> None:
+        """Раз в несколько секунд: переводит созревшие запланированные задания и запускает следующее."""
+        now = datetime.now()
+        for row in self.ctx.db.list_publications(limit=1000):
+            if row["status"] == "scheduled" and is_due(row["scheduled_at"], now):
+                self.ctx.db.update_publication(int(row["id"]), status="queued")
+        if self._worker is not None:
+            return
+        paused = bool(self.ctx.db.get_setting(PAUSE_KEY, False))
+        rows = self.ctx.db.list_publications(limit=1000)
+        candidate = pick_next(rows, now, paused)
+        if candidate is not None:
+            self._run(candidate)
+        else:
+            self.refresh_queue()
+
+    def _run(self, row) -> None:
+        pub_id = int(row["id"])
+        acc = self.accounts.get(int(row["account_id"])) if int(row["account_id"]) else None
+        self._current_id = pub_id
+        self.ctx.db.update_publication(pub_id, status="processing", error="")
+        self.refresh_queue()
+        if acc is None:
+            self._fail(pub_id, "Аккаунт не найден. Удалите задание или добавьте аккаунт заново.")
+            return
+        tokens = self.accounts.tokens(acc.id)
+        if tokens is None:
+            self._fail(pub_id, "Нет входа в аккаунт. Войдите заново и повторите задание.")
+            return
+        problem = key_problems(oauth_file()).get(row["platform"])
+        if problem is not None:
+            self._fail(pub_id, problem.message())
+            return
+        creds = self._creds(row["platform"])
+        governor = self.ctx.governor
+        path = Path(row["file_path"])
+        platform = row["platform"]
+        title, description, privacy = row["title"], row["description"], row["privacy"]
+
+        def job(report, cancel):
+            return run_limited(governor, lambda: run_publish(platform, tokens, creds, path, title, description,
+                                                             privacy, report, cancel), cancel)
+
+        worker = TaskWorker(job, self)
+        worker.progress.connect(lambda fraction, text: self.publish_status_text(
+            f"{PLATFORM_TITLES[platform]} · {acc.name}: {text} {int(fraction * 100)}%"))
+        worker.succeeded.connect(lambda result: self._on_published(pub_id, acc.id, result))
+        worker.failed.connect(lambda msg: self._fail(pub_id, msg))
+        worker.cancelled.connect(lambda: self._cancelled(pub_id))
+        worker.finished.connect(self._on_job_finished)
+        self._worker = worker
+        self.publish_status_text(f"{PLATFORM_TITLES[platform]} · {acc.name}: отправка «{title}»")
+        worker.start()
+
+    def _on_published(self, pub_id: int, account_id: int, result) -> None:
+        self.accounts.save_tokens(account_id, result.tokens)
+        self.ctx.db.update_publication(pub_id, status=result.status, remote_id=result.remote_id, error="")
+        self.publish_status_text(f"Готово: {PLATFORM_TITLES.get(result.platform, result.platform)}")
+
+    def _fail(self, pub_id: int, message: str) -> None:
+        self.ctx.db.update_publication(pub_id, status="failed", error=message)
+        self.publish_status_text(f"Ошибка: {message}")
+
+    def _cancelled(self, pub_id: int) -> None:
+        self.ctx.db.update_publication(pub_id, status="cancelled", error="Отменено пользователем")
+        self.publish_status_text("Отправка отменена")
+
+    def _on_job_finished(self) -> None:
+        self._worker = None
+        self._current_id = None
+        self.refresh_queue()
+        self._tick()
+
+    def publish_status_text(self, text: str) -> None:
+        self.pack_status.setText(text)
+
     def shutdown(self) -> None:
-        for worker in (self._worker, self._login_worker):
+        self._ticker.stop()
+        for worker in (self._worker, self._login_worker, self._check_worker):
             if worker is not None:
                 worker.request_cancel()
                 worker.wait(15000)

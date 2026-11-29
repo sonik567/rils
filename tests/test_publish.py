@@ -39,6 +39,9 @@ class FakePlatform:
         self.youtube_session = "/session/abc"
         self.upload_path = "/upload/tt"
         self.received_by_tiktok = bytearray()
+        self.channel_id = "UC-channel-1"
+        self.channel_title = "Канал тестера"
+        self.open_id = "user-1"
         self.server = None
         self.port = 0
 
@@ -105,6 +108,15 @@ class FakePlatform:
                 outer.calls.append(f"GET {path}")
                 if not self._auth_ok():
                     return self._reply(401, {"error": {"message": "unauthorized"}})
+                if path == "/youtube/v3/channels":
+                    if outer.channel_id is None:
+                        return self._reply(200, {"items": []})
+                    return self._reply(200, {"items": [{"id": outer.channel_id,
+                                                        "snippet": {"title": outer.channel_title}}]})
+                if path == "/v2/user/info/":
+                    return self._reply(200, {"data": {"user": {"open_id": outer.open_id,
+                                                               "display_name": outer.channel_title}},
+                                             "error": {"code": "ok", "message": ""}})
                 if path == "/youtube/v3/videos":
                     if outer.status_429_once:
                         outer.status_429_once = False

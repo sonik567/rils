@@ -15,7 +15,7 @@ from pathlib import Path
 from ai_video_editor.core.export import ExportSettings
 from ai_video_editor.core.media import MediaInfo
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA = """
 CREATE TABLE projects (
@@ -111,6 +111,27 @@ CREATE TABLE publications (
 );
 """
 
+# Версия 5: несколько аккаунтов на платформу, очередь и расписание публикаций.
+# Токены в таблицу не попадают: они лежат в отдельном файле с правами только для пользователя.
+_ACCOUNTS_SCHEMA = """
+CREATE TABLE accounts (
+    id          INTEGER PRIMARY KEY,
+    platform    TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    remote_id   TEXT NOT NULL DEFAULT '',
+    remote_name TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'new',
+    error       TEXT NOT NULL DEFAULT '',
+    checked_at  TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+ALTER TABLE publications ADD COLUMN account_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE publications ADD COLUMN file_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE publications ADD COLUMN scheduled_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE publications ADD COLUMN batch_id TEXT NOT NULL DEFAULT '';
+"""
+
 CATEGORIES = ("source", "clip", "audio", "image")
 
 
@@ -187,27 +208,18 @@ class Database:
 
     def _migrate(self) -> None:
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
+        # Каждая ступень добавляет всё, чего не хватает от её версии до текущей.
+        steps = {
+            0: _SCHEMA + _LIBRARY_SCHEMA + _EDITOR_SCHEMA + _PUBLISH_SCHEMA + _ACCOUNTS_SCHEMA,
+            1: _LIBRARY_SCHEMA + _EDITOR_SCHEMA + _PUBLISH_SCHEMA + _ACCOUNTS_SCHEMA,
+            2: _EDITOR_SCHEMA + _PUBLISH_SCHEMA + _ACCOUNTS_SCHEMA,
+            3: _PUBLISH_SCHEMA + _ACCOUNTS_SCHEMA,
+            4: _ACCOUNTS_SCHEMA,
+        }
+        if version in steps:
             with self.conn:
                 self.conn.executescript(
-                    "BEGIN;" + _SCHEMA + _LIBRARY_SCHEMA + _EDITOR_SCHEMA + _PUBLISH_SCHEMA
-                    + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
-                )
-        elif version == 1:
-            with self.conn:
-                self.conn.executescript(
-                    "BEGIN;" + _LIBRARY_SCHEMA + _EDITOR_SCHEMA + _PUBLISH_SCHEMA
-                    + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
-                )
-        elif version == 2:
-            with self.conn:
-                self.conn.executescript(
-                    "BEGIN;" + _EDITOR_SCHEMA + _PUBLISH_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
-                )
-        elif version == 3:
-            with self.conn:
-                self.conn.executescript(
-                    "BEGIN;" + _PUBLISH_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                    "BEGIN;" + steps[version] + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
                 )
         elif version > SCHEMA_VERSION:
             raise RuntimeError("База создана более новой версией приложения")
@@ -512,24 +524,80 @@ class Database:
         row = self.conn.execute("SELECT name, data FROM editor_timelines WHERE id = ?", (timeline_id,)).fetchone()
         return (row["name"], row["data"]) if row else None
 
+    def delete_setting(self, key: str) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+
+    # Аккаунты
+
+    def list_accounts(self, platform: str | None = None) -> list[sqlite3.Row]:
+        if platform is None:
+            return self.conn.execute("SELECT * FROM accounts ORDER BY platform, id").fetchall()
+        return self.conn.execute("SELECT * FROM accounts WHERE platform = ? ORDER BY id", (platform,)).fetchall()
+
+    def get_account(self, account_id: int) -> sqlite3.Row | None:
+        return self.conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+
+    def insert_account(self, platform: str, name: str) -> int:
+        now = _now()
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO accounts (platform, name, status, created_at, updated_at) VALUES (?, ?, 'new', ?, ?)",
+                (platform, name, now, now),
+            )
+        return int(cur.lastrowid)
+
+    def update_account(self, account_id: int, **fields: object) -> None:
+        allowed = {"name", "remote_id", "remote_name", "status", "error", "checked_at"}
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"Нельзя менять поля аккаунта: {sorted(unknown)}")
+        if not fields:
+            return
+        assignments = ", ".join(f"{k} = ?" for k in fields)
+        with self.conn:
+            self.conn.execute(
+                f"UPDATE accounts SET {assignments}, updated_at = ? WHERE id = ?",
+                (*fields.values(), _now(), account_id),
+            )
+
+    def delete_account(self, account_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
+
     def delete_timeline(self, timeline_id: int) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM editor_timelines WHERE id = ?", (timeline_id,))
 
     # История публикаций
 
-    def add_publication(self, platform: str, file_path: str, title: str, description: str, privacy: str) -> int:
+    def add_publication(
+        self,
+        platform: str,
+        file_path: str,
+        title: str,
+        description: str,
+        privacy: str,
+        account_id: int = 0,
+        file_hash: str = "",
+        scheduled_at: str = "",
+        batch_id: str = "",
+        status: str = "queued",
+    ) -> int:
         now = _now()
         with self.conn:
             cur = self.conn.execute(
-                "INSERT INTO publications (platform, file_path, title, description, privacy, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)",
-                (platform, file_path, title, description, privacy, now, now),
+                "INSERT INTO publications (platform, file_path, title, description, privacy, status, account_id, "
+                "file_hash, scheduled_at, batch_id, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (platform, file_path, title, description, privacy, status, account_id, file_hash,
+                 scheduled_at, batch_id, now, now),
             )
         return int(cur.lastrowid)
 
     def update_publication(self, publication_id: int, **fields: object) -> None:
-        allowed = {"status", "remote_id", "error", "attempts", "privacy", "title", "description"}
+        allowed = {"status", "remote_id", "error", "attempts", "privacy", "title", "description",
+                   "account_id", "scheduled_at"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"Нельзя менять поля: {sorted(unknown)}")
@@ -541,6 +609,14 @@ class Database:
                 f"UPDATE publications SET {assignments}, updated_at = ? WHERE id = ?",
                 (*fields.values(), _now(), publication_id),
             )
+
+    def find_publication_by_hash(self, account_id: int, file_hash: str) -> sqlite3.Row | None:
+        """Уже отправленный на этот аккаунт файл с тем же содержимым (для защиты от повторной загрузки)."""
+        return self.conn.execute(
+            "SELECT * FROM publications WHERE account_id = ? AND file_hash = ? AND status IN ('published', 'processing') "
+            "ORDER BY id DESC LIMIT 1",
+            (account_id, file_hash),
+        ).fetchone()
 
     def list_publications(self, limit: int = 200) -> list[sqlite3.Row]:
         return self.conn.execute(

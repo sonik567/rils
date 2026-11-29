@@ -358,6 +358,19 @@ class YouTubeUploader:
             return "not_found"
         return str(items[0].get("status", {}).get("uploadStatus", "unknown"))
 
+    def check_channel(self) -> tuple[str, str]:
+        """Проверка подключения: возвращает (id канала, название). Без канала — ошибка."""
+        def req(headers):
+            return urllib.request.Request(f"{self.base}/youtube/v3/channels?part=snippet&mine=true", headers=headers)
+        status, _h, body = self._call(req)
+        data = _json(status, body, "Проверка аккаунта YouTube не прошла")
+        items = data.get("items") or []
+        if not items:
+            raise PublishError("Этот Google-аккаунт не привязан к каналу YouTube. Создайте канал и подключите снова.",
+                               status=404)
+        item = items[0]
+        return str(item.get("id", "")), str(item.get("snippet", {}).get("title", ""))
+
 
 # TikTok
 
@@ -435,6 +448,22 @@ class TikTokUploader:
         info = data.get("data", {})
         return str(info.get("status", "UNKNOWN")), str(info.get("fail_reason", ""))
 
+    def check_user(self) -> tuple[str, str]:
+        """Проверка подключения: возвращает (open_id, отображаемое имя) из user/info."""
+        def req(headers):
+            return urllib.request.Request(f"{self.base}/v2/user/info/?fields=open_id,display_name", headers=headers)
+        status, _h, body = self._call(req)
+        data = _json(status, body, "Проверка аккаунта TikTok не прошла")
+        error = data.get("error") or {}
+        if isinstance(error, dict) and error.get("code") not in (None, "", "ok"):
+            raise PublishError(f"Проверка аккаунта TikTok не прошла: {error.get('message') or error.get('code')}",
+                               status=401 if error.get("code") == "access_token_invalid" else None)
+        user = (data.get("data") or {}).get("user") or {}
+        open_id = str(user.get("open_id", ""))
+        if not open_id:
+            raise PublishError("TikTok не вернул идентификатор пользователя")
+        return open_id, str(user.get("display_name", ""))
+
     def wait_until_done(self, publish_id: str, timeout: float = 600, interval: float = 5.0) -> str:
         end = time.time() + timeout
         while time.time() < end:
@@ -463,3 +492,52 @@ def load_app_credentials(path: Path) -> dict[str, AppCredentials]:
 def env_path_override() -> Path | None:
     value = os.environ.get("RILS_OAUTH_FILE")
     return Path(value) if value else None
+
+
+# Диагностика ключей приложения: что именно не найдено и где это взять
+
+KEY_NAMES = {
+    "youtube": ("client_id", "client_secret"),
+    "tiktok": ("client_key", "client_secret"),
+}
+KEY_SOURCES = {
+    "youtube": "Google Cloud Console → APIs & Services → Credentials → OAuth client ID (тип «Desktop app»)",
+    "tiktok": "TikTok for Developers → My Apps → ваше приложение → Credentials (client key и client secret)",
+}
+PLATFORM_TITLES = {"youtube": "YouTube Shorts", "tiktok": "TikTok"}
+
+
+@dataclass(frozen=True)
+class KeyProblem:
+    platform: str
+    missing: tuple[str, ...]
+    file: str  # путь к файлу с ключами, который проверяли
+    file_exists: bool
+
+    def message(self) -> str:
+        title = PLATFORM_TITLES[self.platform]
+        if not self.file_exists:
+            return (f"Ключи {title} не найдены: файла нет ({self.file}). Создайте его по docs/OAUTH_SETUP.md "
+                    f"и впишите ключи. Взять: {KEY_SOURCES[self.platform]}.")
+        names = " и ".join(f"«{self.platform}.{k}»" for k in self.missing)
+        return (f"Ключи {title} не найдены: в {self.file} нет {names}. Взять: {KEY_SOURCES[self.platform]}. "
+                "Вписать в этот файл и нажать «Проверить ключи».")
+
+
+def key_problems(path: Path) -> dict[str, KeyProblem]:
+    """Для каждой платформы: что не хватает в файле ключей. Пустой словарь — всё на месте."""
+    path = Path(path)
+    if not path.exists():
+        return {p: KeyProblem(p, KEY_NAMES[p], str(path), False) for p in KEY_NAMES}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except (OSError, ValueError):
+        return {p: KeyProblem(p, KEY_NAMES[p], str(path), True) for p in KEY_NAMES}
+    problems: dict[str, KeyProblem] = {}
+    for platform, keys in KEY_NAMES.items():
+        block = data.get(platform) if isinstance(data, dict) else None
+        block = block if isinstance(block, dict) else {}
+        missing = tuple(k for k in keys if not str(block.get(k, "")).strip())
+        if missing:
+            problems[platform] = KeyProblem(platform, missing, str(path), True)
+    return problems
