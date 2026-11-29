@@ -318,7 +318,7 @@ class SplitPage(QWidget):
         self.preview_status.setWordWrap(True)
         self._preview_pending = False
 
-        sources = QHBoxLayout()
+        sources = QVBoxLayout()  # источники друг под другом: иначе две ячейки задают ширину всей странице
         sources.addWidget(self.first)
         sources.addWidget(self.second)
 

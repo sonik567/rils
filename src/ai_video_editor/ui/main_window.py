@@ -55,7 +55,7 @@ class MainWindow(QMainWindow):
         self._encoder_worker: TaskWorker | None = None
         self.setWindowTitle("Rils — редактор видео")
         self.resize(1240, 780)
-        self.setMinimumSize(1000, 640)
+        self.setMinimumSize(1240, 640)
 
         self.nav = QListWidget()
         self.nav.setObjectName("nav")

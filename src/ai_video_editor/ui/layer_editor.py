@@ -144,7 +144,7 @@ class LayerEditor(QWidget):
         left = QVBoxLayout()
         left.addWidget(self.list, 1)
         left.addWidget(buttons)
-        root = QHBoxLayout(self)
+        root = QVBoxLayout(self)  # список над формой: узкая колонка не растягивает страницу
         root.setContentsMargins(0, 0, 0, 0)
         root.addLayout(left, 1)
         root.addWidget(form_box, 1)

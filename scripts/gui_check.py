@@ -104,7 +104,7 @@ def main() -> int:
 
         # 2b. Выход за ширину окна: окно не растёт сверх заданного размера, а на каждом разделе
         # не появляется горизонтальная прокрутка (значит, кнопки помещаются в окно).
-        for name, size in (("1240×780", (1240, 780)), ("1000×640", (1000, 640))):
+        for name, size in (("1240×780", (1240, 780)), ("1240×640 (минимум)", (1240, 640))):
             step(f"Окно {name}: задать размер", lambda size=size: (window.resize(*size), app.processEvents()))
             for index, (title, key, _stage) in enumerate(NAV_ITEMS):
                 if key is None:

@@ -16,7 +16,7 @@ class AdChoice(QWidget):
         super().__init__(parent)
         self.store = store
         self.combo = QComboBox()
-        self.combo.setMinimumWidth(160)
+        self.combo.setMinimumWidth(120)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(QLabel(label))
