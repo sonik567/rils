@@ -350,12 +350,11 @@ class SplitPage(QWidget):
         preview_box = QGroupBox("Предпросмотр")
         pv = QVBoxLayout(preview_box)
         pv.addWidget(self.preview, 1)
-        pick = QHBoxLayout()
+        pick = FlowBox()  # переносится на новую строку, а не растягивает страницу
         pick.addWidget(self.drag_first)
         pick.addWidget(self.drag_second)
-        pick.addStretch(1)
         pick.addWidget(self.preview_btn)
-        pv.addLayout(pick)
+        pv.addWidget(pick)
         pv.addWidget(self.preview_status)
 
         actions = FlowBox()

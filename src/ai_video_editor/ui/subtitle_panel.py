@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.core import subtitles as subs
 
 # Подписи для цветов подсветки (ключи — из engine.subtitles.ACCENT_PALETTE).
@@ -96,12 +97,10 @@ class SubtitlePanel(QGroupBox):
         self._apply_style(subs.preset_style(str(self.preset_combo.currentData() or DEFAULT_PRESET)))
 
     @staticmethod
-    def _pair(first, second) -> QGroupBox:
-        holder = QWidget()
-        row = QHBoxLayout(holder)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(first)
-        row.addWidget(second)
+    def _pair(first, second) -> QWidget:
+        holder = FlowBox()  # при узкой панели пара переносится, а не растягивает страницу
+        holder.addWidget(first)
+        holder.addWidget(second)
         return holder
 
     def _emit(self, *_args) -> None:
