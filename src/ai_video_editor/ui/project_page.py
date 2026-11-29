@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.ui.flow_box import FlowBox
+from ai_video_editor.ui.more_button import more_button
 from ai_video_editor.core.encoders import Encoder
 from ai_video_editor.core.export import (
     CODECS,
@@ -146,19 +147,20 @@ class ProjectPage(QWidget):
 
         label = QLabel("Материалы")
         label.setObjectName("section")
-        self.add_files_btn = QPushButton("Добавить файлы…")
-        self.add_files_btn.clicked.connect(self._pick_files)
-        self.add_folder_btn = QPushButton("Добавить папку…")
-        self.add_folder_btn.clicked.connect(self._pick_folder)
-        self.url_btn = QPushButton("По ссылке…")
-        self.url_btn.clicked.connect(self._pick_url)
-        self.remove_media_btn = QPushButton("Удалить")
+        # Один вход для всех способов добавления; у каждого пункта своя доступность.
+        self.add_menu = more_button([
+            ("Файлы…", self._pick_files),
+            ("Папку…", self._pick_folder),
+            ("По ссылке…", self._pick_url),
+        ], text="Добавить ▾")
+        self.add_files_btn = self.add_menu.action_map["Файлы…"]
+        self.add_folder_btn = self.add_menu.action_map["Папку…"]
+        self.url_btn = self.add_menu.action_map["По ссылке…"]
+        self.remove_media_btn = QPushButton("Удалить выбранные")
         self.remove_media_btn.setObjectName("danger")
         self.remove_media_btn.clicked.connect(self.remove_selected_media)
         buttons = FlowBox()
-        buttons.addWidget(self.add_files_btn)
-        buttons.addWidget(self.add_folder_btn)
-        buttons.addWidget(self.url_btn)
+        buttons.addWidget(self.add_menu)
         buttons.addWidget(self.remove_media_btn)
 
         self.media_list = QListWidget()
@@ -376,9 +378,11 @@ class ProjectPage(QWidget):
         self.export_btn.setEnabled(
             self.project_id is not None and has_clips and encoder is not None and not busy and self.ctx.tools_ready
         )
-        self.add_files_btn.setEnabled(self.project_id is not None and self._import_worker is None)
-        self.add_folder_btn.setEnabled(self.add_files_btn.isEnabled())
-        self.url_btn.setEnabled(self.project_id is not None and self._download_worker is None)
+        has_project = self.project_id is not None
+        self.add_menu.setEnabled(has_project)
+        self.add_files_btn.setEnabled(has_project and self._import_worker is None)
+        self.add_folder_btn.setEnabled(has_project and self._import_worker is None)
+        self.url_btn.setEnabled(has_project and self._download_worker is None)
 
     def _update_estimate(self) -> None:
         if self.project_id is None:

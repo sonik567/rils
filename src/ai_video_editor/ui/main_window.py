@@ -31,14 +31,19 @@ from ai_video_editor.ui.split_page import SplitPage
 from ai_video_editor.ui.workers import TaskWorker
 
 # (название, ключ страницы или None, этап, в котором появится)
+# Разделы сгруппированы. Строка без ключа (None) — заголовок группы, на него нельзя нажать.
 NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
+    ("МОНТАЖ", None, ""),
     ("AI Монтаж", "analysis", ""),
     ("Редактор", "editor", ""),
     ("AI-сплит-экран", "ai_split", ""),
     ("Сплит вручную", "split", ""),
+    ("ЭФИР", None, ""),
     ("Прямой эфир", "live", ""),
+    ("ПУБЛИКАЦИЯ", None, ""),
     ("Реклама", "ads", ""),
     ("Публикация", "publish", ""),
+    ("ХРАНЕНИЕ", None, ""),
     ("Библиотека", "library", ""),
     ("Настройки", "settings", ""),
 )

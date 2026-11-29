@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.ui.flow_box import FlowBox
+from ai_video_editor.ui.more_button import more_button
 from ai_video_editor.ui.project_page import ProjectPage
 from ai_video_editor.app_platform.paths import cache_dir
 from ai_video_editor.core import subtitles as subs
@@ -116,14 +117,12 @@ class AnalysisPage(QWidget):
         new_project_btn = QPushButton("Новый проект")
         new_project_btn.setObjectName("primary")
         new_project_btn.clicked.connect(self.create_project)
-        delete_project_btn = QPushButton("Удалить проект")
-        delete_project_btn.setObjectName("danger")
-        delete_project_btn.clicked.connect(self.delete_project)
+        project_more = more_button([("Удалить проект", self.delete_project)])
         project_row = FlowBox()
         project_row.addWidget(QLabel("Проект:"))
         project_row.addWidget(self.project_combo, 1)
         project_row.addWidget(new_project_btn)
-        project_row.addWidget(delete_project_btn)
+        project_row.addWidget(project_more)
 
         self.media_combo = QComboBox()
         self.media_combo.currentIndexChanged.connect(self._on_media_changed)
@@ -236,10 +235,10 @@ class AnalysisPage(QWidget):
         self.results.itemDoubleClicked.connect(lambda _item: self.preview_selected())
         self.results.itemSelectionChanged.connect(self._update_selection_info)
 
-        self.select_all_btn = QPushButton("Выбрать все")
-        self.select_all_btn.clicked.connect(self.results.selectAll)
-        self.clear_sel_btn = QPushButton("Снять выделение")
-        self.clear_sel_btn.clicked.connect(self.results.clearSelection)
+        self.moment_more = more_button([
+            ("Выбрать все", self.results.selectAll),
+            ("Снять выделение", self.results.clearSelection),
+        ])
         self.preview_btn = QPushButton("▶ Предпросмотр")
         self.preview_btn.clicked.connect(self.preview_selected)
 
@@ -254,12 +253,13 @@ class AnalysisPage(QWidget):
         self.create_btn.clicked.connect(self.create_separate_clips)
 
         self.subtitle_panel = SubtitlePanel()
-        self.preview_sub_btn = QPushButton("Предпросмотр субтитров")
-        self.preview_sub_btn.setToolTip("Короткий рендер первых секунд выбранного момента с текущим оформлением")
-        self.preview_sub_btn.clicked.connect(self.preview_subtitles)
-        self.edit_words_btn = QPushButton("Редактировать слова…")
-        self.edit_words_btn.setToolTip("Текст и время каждого слова выбранного момента")
-        self.edit_words_btn.clicked.connect(self.edit_words)
+        # Субтитры одного выбранного момента: предпросмотр и правка слов в одном меню.
+        self.subtitle_more = more_button([
+            ("Предпросмотр субтитров", self.preview_subtitles),
+            ("Редактировать слова…", self.edit_words),
+        ], text="Субтитры ▾")
+        self.preview_sub_btn = self.subtitle_more.action_map["Предпросмотр субтитров"]
+        self.edit_words_btn = self.subtitle_more.action_map["Редактировать слова…"]
         self.sub_status = QLabel("")
         self.sub_status.setObjectName("hint")
 
@@ -270,12 +270,10 @@ class AnalysisPage(QWidget):
         top.addWidget(QLabel("Сортировка:"))
         top.addWidget(self.sort_combo)
         top.addStretch(1)
-        top.addWidget(self.select_all_btn)
-        top.addWidget(self.clear_sel_btn)
+        top.addWidget(self.moment_more)
 
         subtitle_row = FlowBox()
-        subtitle_row.addWidget(self.preview_sub_btn)
-        subtitle_row.addWidget(self.edit_words_btn)
+        subtitle_row.addWidget(self.subtitle_more)
         subtitle_row.addStretch(1)
         subtitle_row.addWidget(self.sub_status, 2)
 
@@ -510,8 +508,8 @@ class AnalysisPage(QWidget):
         self._update_selection_info()
 
     def _set_moment_controls(self, enabled: bool) -> None:
-        for widget in (self.select_all_btn, self.clear_sel_btn, self.preview_btn,
-                       self.sort_combo, self.aspect_combo, self.mode_combo):
+        self.moment_more.setEnabled(enabled)
+        for widget in (self.preview_btn, self.sort_combo, self.aspect_combo, self.mode_combo):
             widget.setEnabled(enabled)
         # Кнопка создания зависит от выбора, а не только от наличия моментов.
         self._update_selection_info()
@@ -538,8 +536,8 @@ class AnalysisPage(QWidget):
 
     def _update_subtitle_buttons(self) -> None:
         single = len(self._selected_candidates()) == 1 and bool(self._candidates)
+        self.subtitle_more.setEnabled(single)
         self.preview_sub_btn.setEnabled(single and self._preview_worker is None)
-        self.edit_words_btn.setEnabled(single)
 
     # Предпросмотр
 

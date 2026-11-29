@@ -42,6 +42,11 @@ QPushButton#primary {{ background: {ACCENT}; border: none; color: #ffffff; font-
 QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
 QPushButton#primary:disabled {{ background: #2a3350; color: #7d86a0; }}
 QPushButton#danger:hover {{ background: #4a2428; border-color: #6b3339; }}
+QToolButton#more {{
+    background: #252932; border: 1px solid #323846; border-radius: 8px; padding: 8px 14px;
+}}
+QToolButton#more:hover {{ background: #2d3340; border-color: #3d4456; }}
+QToolButton#more::menu-indicator {{ image: none; width: 0; }}
 
 QListWidget, QTableWidget, QTreeWidget, QTextEdit, QPlainTextEdit {{
     background: {FIELD}; border: 1px solid {BORDER}; border-radius: 10px; padding: 4px;
