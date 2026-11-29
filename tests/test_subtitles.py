@@ -22,10 +22,15 @@ from tests.support import FFMPEG, FFPROBE, FixtureCase, requires_ffmpeg  # noqa:
 
 # Путь ASS доступен только там, где ffmpeg собран с libass. На части Mac его нет,
 # и тогда проверяется путь через Pillow (см. OverlayBurnInTests).
-from ai_video_editor.core.ffmpeg_select import supports_ass  # noqa: E402
+from ai_video_editor.core.ffmpeg_select import choose, supports_ass  # noqa: E402
 from ai_video_editor.engine import config as engine_config  # noqa: E402
 
-HAS_ASS = supports_ass(engine_config.ffmpeg())
+# Приложение берёт ffmpeg с libass через ffmpeg_select.choose (см. bootstrap.configure_environment).
+# Тест должен использовать ту же сборку, иначе он проверял бы статический ffmpeg без libass и пропускался.
+_CHOICE = choose()
+if _CHOICE is not None:
+    engine_config._ffmpeg_cache = _CHOICE.path
+HAS_ASS = _CHOICE is not None and supports_ass(_CHOICE.path)
 
 # Слова в окне 0.5–2.5 с исходника (фикстура длится 3 с).
 SEGMENTS = [{

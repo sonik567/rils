@@ -79,7 +79,9 @@ class MainWindowSmokeTests(unittest.TestCase):
         window = self._window()
         window.open_project(pid)
         self.assertEqual(window.project.project_id, pid)
-        self.assertIs(window.stack.currentWidget(), window.project)
+        # Страницы лежат внутри QScrollArea, поэтому сравниваем с областью прокрутки страницы.
+        self.assertIs(window.stack.currentWidget(), window._scroll_for["project"])
+        self.assertIs(window._scroll_for["project"].widget(), window.project)
         self.assertEqual(window.project.title_label.text(), "Смоук")
 
 
