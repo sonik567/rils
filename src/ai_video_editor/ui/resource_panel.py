@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.core.resources import ResourceSettings
 from ai_video_editor.ui.context import AppContext
 
@@ -67,7 +68,7 @@ class ResourcePanel(QGroupBox):
         hint.setObjectName("hint")
         hint.setWordWrap(True)
 
-        buttons = QHBoxLayout()
+        buttons = FlowBox()
         buttons.addWidget(self.apply_btn)
         buttons.addWidget(self.reset_btn)
         buttons.addStretch(1)
@@ -76,7 +77,7 @@ class ResourcePanel(QGroupBox):
         layout.addLayout(form)
         layout.addWidget(self.live)
         layout.addWidget(hint)
-        layout.addLayout(buttons)
+        layout.addWidget(buttons)
         layout.addWidget(self.status)
 
         self.timer = QTimer(self)

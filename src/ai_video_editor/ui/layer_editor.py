@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.core.overlay import IMAGE_EXTENSIONS, KINDS, VIDEO_EXTENSIONS, Layer, OverlayError
 
 KIND_TITLES = {
@@ -133,7 +134,7 @@ class LayerEditor(QWidget):
         form.addRow("Громкость звука (0–2):", self.volume)
         form.addRow(self.hint)
 
-        buttons = QHBoxLayout()
+        buttons = FlowBox()
         buttons.addWidget(self.add_kind, 1)
         buttons.addWidget(self.add_btn)
         buttons.addWidget(self.remove_btn)
@@ -142,7 +143,7 @@ class LayerEditor(QWidget):
 
         left = QVBoxLayout()
         left.addWidget(self.list, 1)
-        left.addLayout(buttons)
+        left.addWidget(buttons)
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addLayout(left, 1)

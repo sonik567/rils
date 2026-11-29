@@ -5,11 +5,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QScrollArea,
     QStackedWidget,
     QWidget,
 )
@@ -51,7 +53,8 @@ class MainWindow(QMainWindow):
         self.ctx = ctx
         self._encoder_worker: TaskWorker | None = None
         self.setWindowTitle("Rils — редактор видео")
-        self.resize(1280, 800)
+        self.resize(1240, 780)
+        self.setMinimumSize(1000, 640)
 
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
@@ -82,8 +85,16 @@ class MainWindow(QMainWindow):
             "publish": self.publish,
             "settings": self.settings,
         }
-        for page in self._pages.values():
-            self.stack.addWidget(page)
+        # Каждая страница в прокрутке: если содержимое шире окна, появляется полоса прокрутки,
+        # а окно не растягивается за пределы экрана.
+        self._scroll_for: dict[str, QScrollArea] = {}
+        for key, page in self._pages.items():
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            area.setFrameShape(QFrame.Shape.NoFrame)
+            area.setWidget(page)
+            self._scroll_for[key] = area
+            self.stack.addWidget(area)
 
         for title, key, stage in NAV_ITEMS:
             label = f"{title}  ({stage})" if stage else title
@@ -133,7 +144,7 @@ class MainWindow(QMainWindow):
             return
         key = current.data(Qt.ItemDataRole.UserRole)
         if key in self._pages:
-            self.stack.setCurrentWidget(self._pages[key])
+            self.stack.setCurrentWidget(self._scroll_for[key])
             ad_choice = getattr(self._pages[key], "ad", None)
             if ad_choice is not None and hasattr(ad_choice, "refresh"):
                 ad_choice.refresh()  # шаблоны могли измениться на странице «Реклама»

@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
 from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDES, ExportSettings
 from ai_video_editor.core.media import MediaError, probe
@@ -357,7 +358,7 @@ class SplitPage(QWidget):
         pv.addLayout(pick)
         pv.addWidget(self.preview_status)
 
-        actions = QHBoxLayout()
+        actions = FlowBox()
         actions.addWidget(self.export_btn)
         actions.addWidget(self.cancel_btn)
         actions.addWidget(self.progress, 1)
@@ -383,7 +384,7 @@ class SplitPage(QWidget):
         layout.addWidget(title)
         layout.addWidget(hint)
         layout.addLayout(body, 1)
-        layout.addLayout(actions)
+        layout.addWidget(actions)
         layout.addWidget(self.status)
 
         self.refresh_sources()

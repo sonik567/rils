@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.core.formatting import format_duration, format_size
 from ai_video_editor.core.importer import analyze_files, collect_media_files
 from ai_video_editor.storage.db import LibraryItem
@@ -105,7 +106,7 @@ class LibraryPage(QWidget):
         self.import_status = QLabel("")
         self.import_status.setObjectName("hint")
 
-        toolbar = QHBoxLayout()
+        toolbar = FlowBox()
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(self.category)
         toolbar.addWidget(self.sort)
@@ -184,7 +185,7 @@ class LibraryPage(QWidget):
         layout.setContentsMargins(28, 24, 28, 24)
         layout.addWidget(title)
         layout.addWidget(hint)
-        layout.addLayout(toolbar)
+        layout.addWidget(toolbar)
         layout.addWidget(self.import_status)
         layout.addLayout(body, 1)
 

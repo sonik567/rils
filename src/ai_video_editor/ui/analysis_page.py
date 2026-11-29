@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.app_platform.paths import cache_dir
 from ai_video_editor.core import subtitles as subs
 from ai_video_editor.core.analysis import (
@@ -126,7 +127,7 @@ class AnalysisPage(QWidget):
         self.cancel_btn = QPushButton("Отмена")
         self.cancel_btn.setVisible(False)
         self.cancel_btn.clicked.connect(self._cancel)
-        run_row = QHBoxLayout()
+        run_row = FlowBox()
         run_row.addWidget(self.run_btn, 1)
         run_row.addWidget(self.cancel_btn)
 
@@ -148,7 +149,7 @@ class AnalysisPage(QWidget):
         self.stop_btn = QPushButton("■ Стоп")
         self.stop_btn.clicked.connect(self._stop_preview)
 
-        preview_row = QHBoxLayout()
+        preview_row = FlowBox()
         preview_row.addWidget(self.preview_info, 1)
         preview_row.addWidget(self.stop_btn)
 
@@ -165,12 +166,12 @@ class AnalysisPage(QWidget):
         layout.setContentsMargins(28, 24, 28, 24)
         layout.addWidget(title)
         layout.addWidget(settings_box)
-        layout.addLayout(run_row)
+        layout.addWidget(run_row)
         layout.addWidget(self.progress)
         layout.addWidget(self.status)
         layout.addWidget(self.tabs, 1)
         layout.addWidget(self.video)
-        layout.addLayout(preview_row)
+        layout.addWidget(preview_row)
         layout.addWidget(note)
         self.tabs.setMinimumHeight(360)
 
@@ -226,21 +227,21 @@ class AnalysisPage(QWidget):
         self.selection_info = QLabel("")
         self.selection_info.setObjectName("hint")
 
-        top = QHBoxLayout()
+        top = FlowBox()
         top.addWidget(QLabel("Сортировка:"))
         top.addWidget(self.sort_combo)
         top.addStretch(1)
         top.addWidget(self.select_all_btn)
         top.addWidget(self.clear_sel_btn)
 
-        subtitle_row = QHBoxLayout()
+        subtitle_row = FlowBox()
         subtitle_row.addWidget(self.preview_sub_btn)
         subtitle_row.addWidget(self.edit_words_btn)
         subtitle_row.addStretch(1)
         subtitle_row.addWidget(self.sub_status, 2)
 
         self.ad = AdChoice(AdTemplateStore(self.ctx.db), label="Реклама:")
-        bottom = QHBoxLayout()
+        bottom = FlowBox()
         bottom.addWidget(self.preview_btn)
         bottom.addStretch(1)
         bottom.addWidget(QLabel("Формат:"))
@@ -254,18 +255,18 @@ class AnalysisPage(QWidget):
         self.clip_cancel_btn = QPushButton("Отменить создание")
         self.clip_cancel_btn.setVisible(False)
         self.clip_cancel_btn.clicked.connect(self._cancel_clips)
-        clip_row = QHBoxLayout()
+        clip_row = FlowBox()
         clip_row.addWidget(self.clip_progress, 1)
         clip_row.addWidget(self.clip_cancel_btn)
 
         layout = QVBoxLayout(tab)
-        layout.addLayout(top)
+        layout.addWidget(top)
         layout.addWidget(self.results, 1)
         layout.addWidget(self.selection_info)
         layout.addWidget(self.subtitle_panel)
-        layout.addLayout(subtitle_row)
-        layout.addLayout(bottom)
-        layout.addLayout(clip_row)
+        layout.addWidget(subtitle_row)
+        layout.addWidget(bottom)
+        layout.addWidget(clip_row)
         return tab
 
     def _build_transcript_tab(self) -> QWidget:
@@ -276,12 +277,12 @@ class AnalysisPage(QWidget):
         self.copy_btn.clicked.connect(self._copy_transcript)
         self.transcript_hint = QLabel("Транскрипция появится после AI-анализа выбранного видео.")
         self.transcript_hint.setObjectName("hint")
-        row = QHBoxLayout()
+        row = FlowBox()
         row.addWidget(self.transcript_hint, 1)
         row.addWidget(self.copy_btn)
         layout = QVBoxLayout(tab)
         layout.addWidget(self.transcript_list, 1)
-        layout.addLayout(row)
+        layout.addWidget(row)
         return tab
 
     # Проект и файл

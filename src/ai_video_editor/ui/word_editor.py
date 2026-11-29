@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.core import subtitles as subs
 
 
@@ -50,12 +51,12 @@ class WordEditorDialog(QDialog):
         cancel_btn = QPushButton("Отмена")
         cancel_btn.clicked.connect(self.reject)
 
-        tools = QHBoxLayout()
+        tools = FlowBox()
         tools.addWidget(add_btn)
         tools.addWidget(del_btn)
         tools.addStretch(1)
         tools.addWidget(reset_btn)
-        buttons = QHBoxLayout()
+        buttons = FlowBox()
         buttons.addStretch(1)
         buttons.addWidget(cancel_btn)
         buttons.addWidget(save_btn)
@@ -63,8 +64,8 @@ class WordEditorDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(hint)
         layout.addWidget(self.table, 1)
-        layout.addLayout(tools)
-        layout.addLayout(buttons)
+        layout.addWidget(tools)
+        layout.addWidget(buttons)
 
     @property
     def reset_requested(self) -> bool:

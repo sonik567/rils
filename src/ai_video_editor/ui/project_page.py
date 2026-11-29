@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.core.encoders import Encoder
 from ai_video_editor.core.export import (
     CODECS,
@@ -146,7 +147,7 @@ class ProjectPage(QWidget):
         self.remove_media_btn = QPushButton("Удалить")
         self.remove_media_btn.setObjectName("danger")
         self.remove_media_btn.clicked.connect(self.remove_selected_media)
-        buttons = QHBoxLayout()
+        buttons = FlowBox()
         buttons.addWidget(self.add_files_btn)
         buttons.addWidget(self.add_folder_btn)
         buttons.addWidget(self.url_btn)
@@ -169,7 +170,7 @@ class ProjectPage(QWidget):
         self.import_progress.setVisible(False)
 
         layout.addWidget(label)
-        layout.addLayout(buttons)
+        layout.addWidget(buttons)
         layout.addWidget(self.media_list, 1)
         layout.addWidget(hint)
         layout.addWidget(self.import_progress)
@@ -219,7 +220,7 @@ class ProjectPage(QWidget):
         self.down_btn.clicked.connect(lambda: self._move_selected_clip(1))
         self.remove_clip_btn = QPushButton("Убрать")
         self.remove_clip_btn.clicked.connect(self.remove_selected_clip)
-        clip_buttons = QHBoxLayout()
+        clip_buttons = FlowBox()
         for btn in (self.add_clip_btn, self.up_btn, self.down_btn, self.remove_clip_btn):
             clip_buttons.addWidget(btn)
 
@@ -286,17 +287,17 @@ class ProjectPage(QWidget):
         self.cancel_btn.setVisible(False)
         self.export_progress = QProgressBar()
         self.export_progress.setVisible(False)
-        export_buttons = QHBoxLayout()
+        export_buttons = FlowBox()
         export_buttons.addWidget(self.export_btn, 1)
         export_buttons.addWidget(self.cancel_btn)
 
         layout.addWidget(label)
         layout.addWidget(self.clip_list, 1)
-        layout.addLayout(clip_buttons)
+        layout.addWidget(clip_buttons)
         layout.addWidget(trim_box)
         layout.addWidget(export_box)
         layout.addWidget(self.export_progress)
-        layout.addLayout(export_buttons)
+        layout.addWidget(export_buttons)
         return panel
 
     # Состояние страницы

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
 from ai_video_editor.core.overlay import OverlayError, OverlayTemplate, render_template_preview
 from ai_video_editor.ui.context import AppContext
@@ -76,11 +77,11 @@ class AdsPage(QWidget):
         right.addWidget(QLabel("Слои (поверх видео, по порядку снизу вверх)"))
         right.addWidget(self.editor, 1)
         right.addWidget(self.default_check)
-        actions = QHBoxLayout()
+        actions = FlowBox()
         actions.addWidget(self.save_btn)
         actions.addWidget(self.preview_btn)
         actions.addStretch(1)
-        right.addLayout(actions)
+        right.addWidget(actions)
         right.addWidget(self.status)
 
         preview_col = QVBoxLayout()

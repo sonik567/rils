@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDES, ExportSettings, export
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.core.media import MediaError, probe
@@ -256,7 +257,7 @@ class EditorPage(QWidget):
         export_grid.addWidget(self.folder_btn, 2, 3)
         export_grid.addWidget(self.ad, 3, 0, 1, 4)
         self.subtitle_panel = SubtitlePanel()
-        export_row = QHBoxLayout()
+        export_row = FlowBox()
         export_row.addWidget(self.export_btn)
         export_row.addWidget(self.cancel_btn)
         export_row.addWidget(self.export_progress, 1)
@@ -279,7 +280,7 @@ class EditorPage(QWidget):
         layout.addLayout(body, 1)
         layout.addLayout(export_grid)
         layout.addWidget(self.subtitle_panel)
-        layout.addLayout(export_row)
+        layout.addWidget(export_row)
         layout.addWidget(self.export_status)
 
         self.refresh_timelines()

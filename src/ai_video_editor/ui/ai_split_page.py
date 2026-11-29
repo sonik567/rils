@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.app_platform.paths import cache_dir
 from ai_video_editor.core import ai_split
 from ai_video_editor.core.ad_templates import AdTemplateError
@@ -93,10 +94,10 @@ class AiSplitPage(QWidget):
         left.addWidget(self.preview, 1)
         left.addWidget(QLabel("Найденные варианты (отметьте нужные для создания)"))
         left.addWidget(self.variants, 1)
-        row = QHBoxLayout()
+        row = FlowBox()
         row.addWidget(self.preview_btn)
         row.addWidget(self.replace_btn)
-        left.addLayout(row)
+        left.addWidget(row)
 
         # Источники
         self.main_edit = QLineEdit()
@@ -199,7 +200,7 @@ class AiSplitPage(QWidget):
         self.status = QLabel("")
         self.status.setObjectName("hint")
         self.status.setWordWrap(True)
-        actions = QHBoxLayout()
+        actions = FlowBox()
         actions.addWidget(self.analyze_btn)
         actions.addWidget(self.create_btn)
         actions.addWidget(self.cancel_btn)
@@ -207,7 +208,7 @@ class AiSplitPage(QWidget):
         right = QVBoxLayout()
         right.addWidget(sources)
         right.addWidget(settings, 1)
-        right.addLayout(actions)
+        right.addWidget(actions)
         right.addWidget(self.progress)
         right.addWidget(self.status)
 

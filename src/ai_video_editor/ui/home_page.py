@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.ui.context import AppContext
 
 
@@ -49,7 +50,7 @@ class HomePage(QWidget):
         self.delete_button.setObjectName("danger")
         self.delete_button.clicked.connect(self.delete_selected)
 
-        actions = QHBoxLayout()
+        actions = FlowBox()
         actions.addWidget(self.open_button)
         actions.addWidget(self.delete_button)
         actions.addStretch(1)
@@ -62,7 +63,7 @@ class HomePage(QWidget):
         layout.addLayout(header)
         layout.addWidget(hint)
         layout.addWidget(self.list, 1)
-        layout.addLayout(actions)
+        layout.addWidget(actions)
 
         self.refresh()
 

@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.app_platform.paths import data_dir
 from ai_video_editor.core.accounts import PLATFORM_TITLES, AccountError, AccountStore
 from ai_video_editor.core.publish import (
@@ -119,7 +120,7 @@ class PublishPage(QWidget):
         self.remove_btn.clicked.connect(self.remove_selected)
         self.keys_btn = QPushButton("Проверить ключи приложения")
         self.keys_btn.clicked.connect(self.refresh_accounts)
-        acc_buttons = QHBoxLayout()
+        acc_buttons = FlowBox()
         for button in (self.add_btn, self.login_btn, self.check_btn, self.rename_btn, self.disconnect_btn,
                        self.remove_btn):
             acc_buttons.addWidget(button)
@@ -130,7 +131,7 @@ class PublishPage(QWidget):
         accounts_box = QGroupBox("Аккаунты (до 10 на платформу)")
         acc_layout = QVBoxLayout(accounts_box)
         acc_layout.addWidget(self.accounts_table)
-        acc_layout.addLayout(acc_buttons)
+        acc_layout.addWidget(acc_buttons)
         keys_row = QHBoxLayout()
         keys_row.addWidget(self.keys_label, 1)
         keys_row.addWidget(self.keys_btn)
@@ -229,7 +230,7 @@ class PublishPage(QWidget):
         self.open_btn.clicked.connect(self.open_selected)
         self.refresh_queue_btn = QPushButton("Обновить")
         self.refresh_queue_btn.clicked.connect(self.refresh_queue)
-        q_buttons = QHBoxLayout()
+        q_buttons = FlowBox()
         for button in (self.pause_btn, self.cancel_btn, self.retry_btn, self.open_btn, self.refresh_queue_btn):
             q_buttons.addWidget(button)
         q_buttons.addStretch(1)
@@ -239,7 +240,7 @@ class PublishPage(QWidget):
         queue_box = QGroupBox("Очередь и история")
         q_layout = QVBoxLayout(queue_box)
         q_layout.addWidget(self.queue_table, 1)
-        q_layout.addLayout(q_buttons)
+        q_layout.addWidget(q_buttons)
         q_layout.addWidget(self.queue_status)
 
         title = QLabel("Публикация")
