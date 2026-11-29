@@ -247,7 +247,7 @@ class EditorPage(QWidget):
         export_grid.addWidget(self.aspect, 0, 1)
         export_grid.addWidget(QLabel("Разрешение"), 0, 2)
         export_grid.addWidget(self.short_side, 0, 3)
-        export_grid.addWidget(QLabel("FPS"), 1, 0)
+        export_grid.addWidget(QLabel("Кадров/с"), 1, 0)
         export_grid.addWidget(self.fps, 1, 1)
         export_grid.addWidget(QLabel("Кодек"), 1, 2)
         export_grid.addWidget(self.codec, 1, 3)

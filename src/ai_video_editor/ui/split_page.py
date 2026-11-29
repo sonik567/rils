@@ -337,7 +337,7 @@ class SplitPage(QWidget):
         grid.addWidget(self.aspect, 3, 1)
         grid.addWidget(QLabel("Разрешение"), 3, 2)
         grid.addWidget(self.short_side, 3, 3)
-        grid.addWidget(QLabel("FPS"), 4, 0)
+        grid.addWidget(QLabel("Кадров/с"), 4, 0)
         grid.addWidget(self.fps, 4, 1)
         grid.addWidget(QLabel("Кодек"), 4, 2)
         grid.addWidget(self.codec, 4, 3)
@@ -362,7 +362,7 @@ class SplitPage(QWidget):
         actions.addWidget(self.cancel_btn)
         actions.addWidget(self.progress, 1)
 
-        title = QLabel("Split Screen")
+        title = QLabel("Сплит-экран")
         title.setObjectName("title")
         hint = QLabel("Два фрагмента из библиотеки в одном кадре 9:16 или 16:9. "
                       "Готовый ролик попадает в библиотеку как готовый ролик.")
@@ -522,28 +522,28 @@ class SplitPage(QWidget):
         if self._worker is not None:
             return
         if not self.ctx.tools_ready:
-            QMessageBox.warning(self, "Split Screen", "Не найден ffmpeg или ffprobe.")
+            QMessageBox.warning(self, "Сплит-экран", "Не найден ffmpeg или ffprobe.")
             return
         sources = self._sources()
         if sources is None:
-            QMessageBox.information(self, "Split Screen", "Выберите два видео из библиотеки.")
+            QMessageBox.information(self, "Сплит-экран", "Выберите два видео из библиотеки.")
             return
         first, second = sources
         settings = self._settings()
         encoder = self.ctx.encoder_for(settings.codec)
         if encoder is None:
-            QMessageBox.warning(self, "Split Screen", "Нет работающего энкодера для выбранного кодека.")
+            QMessageBox.warning(self, "Сплит-экран", "Нет работающего энкодера для выбранного кодека.")
             return
         folder = Path(self.folder_edit.text().strip() or ".")
         if not folder.is_dir():
-            QMessageBox.warning(self, "Split Screen", f"Папка не существует:\n{folder}")
+            QMessageBox.warning(self, "Сплит-экран", f"Папка не существует:\n{folder}")
             return
         try:
             # Проверяем параметры заранее, чтобы ошибка не появилась в середине кодирования.
             validate([first, second], self.layout_combo.currentData(), int(self.audio_combo.currentData()),
                      self._ratio(), *self._duration())
         except SplitError as exc:
-            QMessageBox.warning(self, "Split Screen", str(exc))
+            QMessageBox.warning(self, "Сплит-экран", str(exc))
             return
         output = self._output_path()
         layout = self.layout_combo.currentData()
@@ -555,7 +555,7 @@ class SplitPage(QWidget):
         try:
             template = self.ad.template()
         except AdTemplateError as exc:
-            QMessageBox.warning(self, "Split Screen", str(exc))
+            QMessageBox.warning(self, "Сплит-экран", str(exc))
             return
         text_dir = self.ctx.thumbs_dir / "ad_text"
 

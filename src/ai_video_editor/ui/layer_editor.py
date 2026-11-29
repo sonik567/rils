@@ -87,6 +87,9 @@ class LayerEditor(QWidget):
         self.open_end.setChecked(True)
         self.end = self._spin(0.0, 86400.0, 5.0, 0.1, 2)
         self.end.setSuffix(" с")
+        self.audio_check = QCheckBox("Звук слоя (только для видео)")
+        self.audio_check.toggled.connect(lambda value: self._set("audio", bool(value)))
+        self.volume = self._spin(0.0, 2.0, 1.0, 0.05, 2)
         self.color_btn = QPushButton("Цвет текста…")
         self.color_btn.clicked.connect(lambda: self._pick_color("color"))
         self.bg_btn = QPushButton("Подложка…")
@@ -99,7 +102,7 @@ class LayerEditor(QWidget):
 
         for name, widget in (("x", self.x), ("y", self.y), ("scale", self.scale), ("opacity", self.opacity),
                              ("rotation", self.rotation), ("font_size", self.font_size),
-                             ("start", self.start), ("end", self.end)):
+                             ("start", self.start), ("end", self.end), ("volume", self.volume)):
             widget.valueChanged.connect(lambda value, n=name: self._set(n, self._value_for(n, value)))
         self.open_end.toggled.connect(self._on_open_end)
 
@@ -126,6 +129,8 @@ class LayerEditor(QWidget):
         end_row.addWidget(self.open_end)
         end_row.addWidget(self.end)
         form.addRow("Исчезает в:", end_row)
+        form.addRow(self.audio_check)
+        form.addRow("Громкость звука (0–2):", self.volume)
         form.addRow(self.hint)
 
         buttons = QHBoxLayout()
@@ -193,7 +198,7 @@ class LayerEditor(QWidget):
             for widget in (self.file_edit, self.file_btn, self.text_edit, self.x, self.y, self.scale,
                            self.opacity, self.rotation, self.font_size, self.start, self.open_end, self.end,
                            self.color_btn, self.bg_btn, self.bg_clear, self.remove_btn, self.up_btn,
-                           self.down_btn):
+                           self.down_btn, self.audio_check, self.volume):
                 widget.setEnabled(enabled)
             if layer is None:
                 self.hint.setText("Слоёв пока нет. Выберите вид и нажмите «Добавить слой».")
@@ -218,6 +223,11 @@ class LayerEditor(QWidget):
             self.end.setValue(layer.end if layer.end is not None else max(layer.start + 5.0, self.end.value()))
             self.color_btn.setText(f"Цвет: {layer.color}")
             self.bg_btn.setText(f"Подложка: {layer.background or 'нет'}")
+            is_video = layer.kind == "video"
+            self.audio_check.setEnabled(is_video)
+            self.audio_check.setChecked(bool(layer.audio) and is_video)
+            self.volume.setValue(layer.volume)
+            self.volume.setEnabled(is_video and layer.audio)
             self.hint.setText("")
         finally:
             self._loading = False

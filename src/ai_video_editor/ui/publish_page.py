@@ -51,11 +51,14 @@ from ai_video_editor.core.publish_queue import (
     can_cancel,
     can_retry,
     is_due,
+    pending_work,
     pick_next,
     plan_jobs,
+    startup_plan,
 )
 from ai_video_editor.core.resources import run_limited
 from ai_video_editor.core.secrets_store import SecretStore
+from ai_video_editor.core.system_keychain import default_keychain
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
 
@@ -67,6 +70,7 @@ STATUS_TITLES = {
     "published": "опубликовано",
     "failed": "ошибка",
     "cancelled": "отменено",
+    "missed": "пропущено",
 }
 PRIVACY_TITLES_YT = {"public": "Публичное", "unlisted": "По ссылке", "private": "Личное"}
 PRIVACY_TITLES_TT = {"SELF_ONLY": "Только я", "PUBLIC_TO_EVERYONE": "Всем",
@@ -85,7 +89,8 @@ class PublishPage(QWidget):
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self.ctx = ctx
-        self.accounts = AccountStore(ctx.db, SecretStore(data_dir() / "secrets.json"))
+        self.secrets = SecretStore(data_dir() / "secrets.json", keychain=default_keychain())
+        self.accounts = AccountStore(ctx.db, self.secrets)
         self._login_worker: TaskWorker | None = None
         self._worker: TaskWorker | None = None
         self._current_id: int | None = None
@@ -261,6 +266,7 @@ class PublishPage(QWidget):
         self.refresh_accounts()
         self.refresh_lists()
         self.refresh_queue()
+        self.report_missed()
         self.pause_btn.setChecked(bool(self.ctx.db.get_setting(PAUSE_KEY, False)))
 
     # --- ключи и аккаунты
@@ -283,6 +289,7 @@ class PublishPage(QWidget):
             self.keys_label.setText("\n".join(p.message() for p in problems.values()))
         else:
             self.keys_label.setText(f"Ключи приложений на месте: {oauth_file()}")
+        self.keys_label.setToolTip(f"Токены аккаунтов хранятся в: {self.secrets.backend_title}")
         busy = self._login_worker is not None or self._check_worker is not None
         self.login_btn.setEnabled(not busy)
         self.check_btn.setEnabled(not busy)
@@ -599,11 +606,42 @@ class PublishPage(QWidget):
             QDesktopServices.openUrl(QUrl(f"https://youtube.com/shorts/{row['remote_id']}"))
 
     def _recover_interrupted(self) -> None:
-        """Задания, которые были в отправке при закрытии приложения, помечаем ошибкой."""
-        for row in self.ctx.db.list_publications(limit=1000):
+        """После запуска: прерванные отправки помечаем ошибкой, просроченные расписания — пропущенными."""
+        rows = self.ctx.db.list_publications(limit=1000)
+        for row in rows:
             if row["status"] == "processing":
                 self.ctx.db.update_publication(int(row["id"]), status="failed",
                                                error="Прервано: приложение закрыли во время отправки")
+        self.missed_count = 0
+        for pub_id, status in startup_plan(rows, datetime.now()).items():
+            if status == "missed":
+                self.ctx.db.update_publication(pub_id, status="missed",
+                                               error="Время публикации прошло, пока Rils был закрыт. "
+                                                     "Повторите задание или удалите его.")
+                self.missed_count += 1
+            else:
+                self.ctx.db.update_publication(pub_id, status="queued")
+
+    def confirm_close(self) -> bool:
+        """Перед закрытием: если есть невыполненные задания, спрашиваем. True — можно закрывать."""
+        pending = pending_work(self.ctx.db.list_publications(limit=1000))
+        if pending == 0:
+            return True
+        answer = QMessageBox.question(
+            self, "Публикация",
+            f"В очереди публикаций есть невыполненные задания: {pending}.\n"
+            "Запланированные публикации выполняются только пока Rils открыт. "
+            "Закрыть приложение?")
+        return answer == QMessageBox.StandardButton.Yes
+
+    def report_missed(self) -> None:
+        if getattr(self, "missed_count", 0):
+            self.queue_status.setText(
+                f"Пропущено при закрытом приложении: {self.missed_count}. "
+                "Откройте задание и нажмите «Повторить выбранное», чтобы опубликовать его сейчас.")
+            QMessageBox.information(self, "Публикация",
+                                    f"Пропущено заданий: {self.missed_count}. Их время прошло, пока Rils был закрыт. "
+                                    "Они остались в очереди со статусом «пропущено».")
 
     # --- планировщик и отправка
 

@@ -52,10 +52,16 @@ class Layer:
     background: str = ""
     font_size: float = 0.05  # высота шрифта, доля высоты кадра
     name: str = ""
+    audio: bool = False  # брать звук видеослоя (только для вида «video»)
+    volume: float = 1.0  # громкость звука слоя, 0–2
 
     def validate(self) -> None:
         if self.kind not in KINDS:
             raise OverlayError(f"Неизвестный вид слоя: {self.kind}")
+        if self.audio and self.kind != "video":
+            raise OverlayError("Звук можно брать только у видеослоя")
+        if not 0.0 <= self.volume <= 2.0:
+            raise OverlayError("Громкость звука слоя от 0 до 200 %")
         if self.kind == "text":
             if not self.text.strip():
                 raise OverlayError("Текстовый слой пустой: введите текст")
@@ -89,7 +95,7 @@ class Layer:
             "kind": self.kind, "source": self.source, "text": self.text, "x": self.x, "y": self.y,
             "scale": self.scale, "opacity": self.opacity, "rotation": self.rotation, "start": self.start,
             "end": self.end, "color": self.color, "background": self.background,
-            "font_size": self.font_size, "name": self.name,
+            "font_size": self.font_size, "name": self.name, "audio": self.audio, "volume": self.volume,
         }
 
     @classmethod
@@ -183,6 +189,11 @@ class OverlayPlan:
     filters: list[str]  # цепочки filter_complex
     out_label: str
     input_count: int
+    audio_out: str | None = None  # метка смешанного звука; None — звук слоёв не используется
+
+
+def _probe_has_audio(path: Path) -> bool:
+    return probe(path, "ffprobe").has_audio
 
 
 def build_plan(
@@ -194,12 +205,19 @@ def build_plan(
     out_label: str,
     text_dir: Path,
     duration: float,
+    audio_in: str | None = None,
+    with_audio: bool = True,
+    audio_out_label: str = "adout",
 ) -> OverlayPlan:
     """Граф наложения: base_label — выход основного видео, out_label — результат.
 
     first_input — номер первого входа слоя в ffmpeg (сразу после входов основного видео).
     duration — длительность основного видео. Картинки подаются на это время: бесконечный вход
     заставил бы overlay ждать конца, которого не будет.
+    audio_in — метка звука основного видео (например «aout» или «0:a»); звук слоёв смешивается с ним.
+    Основной звук не уменьшается: amix с normalize=0, его длина задаёт конец смеси.
+    with_audio=False — звук слоёв не строится (для предпросмотра без аудиовыхода).
+    audio_out_label — метка, под которой выходит смешанный звук.
     """
     if duration <= 0:
         raise OverlayError("Неизвестна длительность основного видео")
@@ -208,6 +226,7 @@ def build_plan(
         raise OverlayError("Нет слоёв для наложения")
     inputs: list[str] = []
     filters: list[str] = []
+    ad_audio: list[str] = []  # метки звука слоёв
     prev = base_label
     index_input = first_input
     for i, layer in enumerate(layers):
@@ -223,6 +242,13 @@ def build_plan(
                 raise OverlayError(f"Файл слоя не найден: {src}")
             inputs += ["-i", str(src)]
             width = _even(frame_width * layer.scale)
+            if layer.audio and with_audio:
+                if not _probe_has_audio(src):
+                    raise OverlayError(f"В видео «{src.name}» нет звука. Снимите галочку «Звук слоя».")
+                ad = _ad_audio_chain(layer, index_input, duration, f"ada{i}")
+                if ad is not None:
+                    filters.append(ad)
+                    ad_audio.append(f"ada{i}")
         else:
             src = Path(layer.source)
             if not src.exists():
@@ -250,7 +276,41 @@ def build_plan(
         )
         prev = overlay_out
         index_input += 1
-    return OverlayPlan(inputs=inputs, filters=filters, out_label=out_label, input_count=index_input - first_input)
+
+    audio_out = None
+    if ad_audio:
+        audio_out = audio_out_label
+        sources = ([f"[{audio_in}]"] if audio_in else []) + [f"[{label}]" for label in ad_audio]
+        if len(sources) == 1:
+            filters.append(f"{sources[0]}anull[{audio_out}]")
+        else:
+            ending = "first" if audio_in else "longest"
+            mixed = audio_out if audio_in else f"{audio_out}_raw"
+            filters.append(
+                f"{''.join(sources)}amix=inputs={len(sources)}:duration={ending}:"
+                f"dropout_transition=0:normalize=0[{mixed}]"
+            )
+            if not audio_in:  # без основного звука смесь обрезаем по длине ролика
+                filters.append(f"[{mixed}]atrim=end={duration:.3f},asetpts=PTS-STARTPTS[{audio_out}]")
+    return OverlayPlan(inputs=inputs, filters=filters, out_label=out_label, input_count=index_input - first_input,
+                       audio_out=audio_out)
+
+
+def _ad_audio_chain(layer: Layer, input_index: int, duration: float, label: str) -> str | None:
+    """Звук видеослоя: обрезка по времени показа, задержка до появления, громкость.
+
+    Возвращает None, если слой начинается после конца основного видео (звука не будет).
+    """
+    stop = duration if layer.end is None else min(layer.end, duration)
+    length = stop - layer.start
+    if length <= 0:
+        return None
+    parts = [f"[{input_index}:a]atrim=0:{length:.3f}", "asetpts=PTS-STARTPTS"]
+    delay_ms = int(round(layer.start * 1000))
+    if delay_ms > 0:
+        parts.append(f"adelay={delay_ms}:all=1")
+    parts.append(f"volume={layer.volume:.3f}")
+    return ",".join(parts) + f"[{label}]"
 
 
 def apply_to_file(
@@ -269,7 +329,9 @@ def apply_to_file(
     info = probe(Path(source), ffprobe)
     width, height = info.width - info.width % 2, info.height - info.height % 2
     rate = int(round(info.fps or 30))
-    plan = build_plan(template, width, height, 1, "base", "vfinal", text_dir, duration=float(info.duration))
+    base_audio = "0:a" if info.has_audio else None
+    plan = build_plan(template, width, height, 1, "base", "vfinal", text_dir, duration=float(info.duration),
+                      audio_in=base_audio)
     graph = ["[0:v]setpts=PTS-STARTPTS,format=yuv420p[base]", *plan.filters]
     codec = "h265" if ("265" in encoder.name or "hevc" in encoder.name) else "h264"
     bitrate = video_bitrate(width, height, rate, codec)
@@ -278,7 +340,7 @@ def apply_to_file(
     args = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source), *plan.inputs,
         "-filter_complex", ";".join(graph),
-        "-map", "[vfinal]", "-map", "0:a?",
+        "-map", "[vfinal]", "-map", (f"[{plan.audio_out}]" if plan.audio_out else "0:a?"),
         "-c:v", encoder.name, "-b:v", str(bitrate), "-maxrate", str(int(bitrate * 1.5)),
         "-bufsize", str(bitrate * 2), *encoder.extra, "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", str(AUDIO_BITRATE), "-movflags", "+faststart",

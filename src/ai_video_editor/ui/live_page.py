@@ -177,7 +177,7 @@ class LivePage(QWidget):
         clip_form.addRow("Длина ручного ролика:", self.clip_len)
         clip_form.addRow("Формат:", self.aspect)
         clip_form.addRow("Разрешение:", self.short_side)
-        clip_form.addRow("FPS:", self.fps)
+        clip_form.addRow("Кадров/с:", self.fps)
         clip_form.addRow("Кодек:", self.codec)
         clip_form.addRow(self.ad)
         clip_form.addRow(self.clip_btn)
@@ -188,7 +188,7 @@ class LivePage(QWidget):
         buttons.addWidget(self.stop_btn)
         buttons.addStretch(1)
 
-        title = QLabel("Live-запись")
+        title = QLabel("Прямой эфир")
         title.setObjectName("title")
         intro = QLabel(
             "Запись идёт в буфер на диске сегментами. Громкие моменты превращаются в клипы автоматически "
@@ -217,10 +217,10 @@ class LivePage(QWidget):
     def start_recording(self) -> None:
         url = self.url.text().strip()
         if not url:
-            QMessageBox.information(self, "Live-запись", "Вставьте ссылку на трансляцию.")
+            QMessageBox.information(self, "Прямой эфир", "Вставьте ссылку на трансляцию.")
             return
         if not self.ctx.ffmpeg:
-            QMessageBox.warning(self, "Live-запись", "Не найден ffmpeg.")
+            QMessageBox.warning(self, "Прямой эфир", "Не найден ffmpeg.")
             return
         if self._resolve_worker is not None or (self.recorder and self.recorder.running):
             return

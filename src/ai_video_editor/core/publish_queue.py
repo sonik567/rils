@@ -15,12 +15,15 @@ from __future__ import annotations
 import hashlib
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
 
 ACTIVE_STATUSES = ("queued", "scheduled", "processing", "paused")
-FINISHED_STATUSES = ("published", "failed", "cancelled")
+FINISHED_STATUSES = ("published", "failed", "cancelled", "missed")
+# Запланированное время, которое прошло, пока приложение было закрыто. Дольше этого срока
+# публикация не выполняется сама: её помечаем «пропущено», чтобы пользователь решил сам.
+MISSED_AFTER = timedelta(hours=1)
 MAX_TITLE = 100
 TEMPLATE_PLACEHOLDERS = ("{name}", "{n}")
 
@@ -160,4 +163,29 @@ def can_cancel(status: str) -> bool:
 
 
 def can_retry(status: str) -> bool:
-    return status in ("failed", "cancelled")
+    return status in ("failed", "cancelled", "missed")
+
+
+def pending_work(rows: Sequence[Mapping]) -> int:
+    """Сколько заданий ещё не выполнено или выполняется: для предупреждения при закрытии."""
+    return sum(1 for row in rows if row["status"] in ACTIVE_STATUSES)
+
+
+def startup_plan(rows: Sequence[Mapping], now: datetime) -> dict[int, str]:
+    """Что сделать с запланированными заданиями после запуска: {id: новый статус}.
+
+    Время наступило недавно (не дольше MISSED_AFTER) — задание переходит в очередь и уйдёт сейчас.
+    Время прошло давно — статус «missed». Очередь и сами задания не удаляются.
+    """
+    changes: dict[int, str] = {}
+    for row in rows:
+        if row["status"] != "scheduled":
+            continue
+        when = parse_when(row["scheduled_at"])
+        if when is not None and when > now:
+            continue
+        if when is None or now - when <= MISSED_AFTER:  # без времени считаем наступившим, как is_due
+            changes[int(row["id"])] = "queued"
+        else:
+            changes[int(row["id"])] = "missed"
+    return changes

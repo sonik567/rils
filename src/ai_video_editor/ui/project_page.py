@@ -247,7 +247,7 @@ class ProjectPage(QWidget):
             self.resolution_combo.addItem(RESOLUTION_LABELS[side], side)
         self.fps_combo = QComboBox()
         for fps in FPS_OPTIONS:
-            self.fps_combo.addItem(f"{fps} FPS", fps)
+            self.fps_combo.addItem(f"{fps} кадр/с", fps)
         self.codec_combo = QComboBox()
         for codec in CODECS:
             self.codec_combo.addItem(CODEC_LABELS[codec], codec)

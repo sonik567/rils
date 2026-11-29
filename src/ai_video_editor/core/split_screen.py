@@ -176,13 +176,17 @@ def filter_graph(
 
     stack = "vstack" if layout == "top_bottom" else "hstack"
     graph.append(f"[v0][v1]{stack}=inputs=2[vout]")
+    # Звук основного источника идёт в aout_base, если рекламные слои берут звук: смесь получит имя aout.
+    ad_audio_on = bool(with_audio and overlay is not None and not overlay.is_empty
+                       and any(layer.kind == "video" and layer.audio for layer in overlay.layers))
+    base_audio = "aout_base" if ad_audio_on else "aout"
     if overlay is not None and not overlay.is_empty:
         if text_dir is None:
             raise SplitError("Для наложения слоёв нужна папка для текстовых слоёв")
         from ai_video_editor.core.overlay import build_plan
 
         plan = build_plan(overlay, width, height, inputs.count("-i"), "vout", "vfinal", text_dir,
-                          duration=duration)
+                          duration=duration, audio_in=base_audio, with_audio=with_audio, audio_out_label="aout")
         inputs = inputs + plan.inputs
         graph.extend(plan.filters)
     else:
@@ -193,10 +197,12 @@ def filter_graph(
     if chosen.has_audio and not chosen.muted:
         graph.append(
             f"[aa{audio_index}]volume={chosen.volume:.3f},atrim=end={duration:.3f},asetpts=PTS-STARTPTS,"
-            f"aresample={AUDIO_RATE},aformat=channel_layouts=stereo[aout]"
+            f"aresample={AUDIO_RATE},aformat=channel_layouts=stereo[{base_audio}]"
         )
     else:
-        graph.append(f"anullsrc=r={AUDIO_RATE}:cl=stereo,atrim=end={duration:.3f},asetpts=PTS-STARTPTS[aout]")
+        graph.append(f"anullsrc=r={AUDIO_RATE}:cl=stereo,atrim=end={duration:.3f},asetpts=PTS-STARTPTS[{base_audio}]")
+    if ad_audio_on and "[aout]" not in "".join(graph):
+        graph.append(f"[{base_audio}]anull[aout]")  # рекламные звуковые слои не вышли: остаётся основной звук
     return inputs, graph, duration
 
 

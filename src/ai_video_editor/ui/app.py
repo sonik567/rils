@@ -59,7 +59,7 @@ def native_arch_warning() -> str | None:
 
 def run() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setApplicationName("AI Video Editor")
+    app.setApplicationName("Rils")
     app.setApplicationVersion(__version__)
     app.setStyleSheet(STYLE)
 

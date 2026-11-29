@@ -177,15 +177,17 @@ def build_args(
         from ai_video_editor.core.overlay import build_plan
 
         plan = build_plan(overlay, width, height, len(segments), "vout", "vfinal", text_dir,
-                          duration=sum(seg.length for seg in segments))
+                          duration=sum(seg.length for seg in segments), audio_in="aout")
         args += plan.inputs  # входы слоёв идут после входов фрагментов
         graph.extend(plan.filters)
+        audio_label = plan.audio_out or "aout"
     else:
         graph.append("[vout]null[vfinal]")
+        audio_label = "aout"
 
     args += [
         "-filter_complex", ";".join(graph),
-        "-map", "[vfinal]", "-map", "[aout]",
+        "-map", "[vfinal]", "-map", f"[{audio_label}]",
         "-c:v", encoder.name,
         "-b:v", str(bitrate),
         "-maxrate", str(int(bitrate * 1.5)),

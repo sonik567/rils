@@ -25,6 +25,7 @@ from ai_video_editor.ui.project_page import ProjectPage
 from ai_video_editor.ui.ads_page import AdsPage
 from ai_video_editor.ui.publish_page import PublishPage
 from ai_video_editor.ui.settings_page import SettingsPage
+from ai_video_editor.ui.ai_split_page import AiSplitPage
 from ai_video_editor.ui.split_page import SplitPage
 from ai_video_editor.ui.workers import TaskWorker
 
@@ -34,8 +35,9 @@ NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
     ("Создание видео", "project", ""),
     ("AI Монтаж", "analysis", ""),
     ("Редактор", "editor", ""),
-    ("Split Screen", "split", ""),
-    ("Live-запись", "live", ""),
+    ("AI-сплит-экран", "ai_split", ""),
+    ("Сплит вручную", "split", ""),
+    ("Прямой эфир", "live", ""),
     ("Реклама", "ads", ""),
     ("Публикация", "publish", ""),
     ("Библиотека", "library", ""),
@@ -48,7 +50,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.ctx = ctx
         self._encoder_worker: TaskWorker | None = None
-        self.setWindowTitle("AI Video Editor")
+        self.setWindowTitle("Rils — редактор видео")
         self.resize(1280, 800)
 
         self.nav = QListWidget()
@@ -61,6 +63,7 @@ class MainWindow(QMainWindow):
         self.analysis = AnalysisPage(ctx)
         self.library = LibraryPage(ctx)
         self.editor = EditorPage(ctx)
+        self.ai_split = AiSplitPage(ctx)
         self.split = SplitPage(ctx)
         self.live = LivePage(ctx)
         self.ads = AdsPage(ctx)
@@ -72,6 +75,7 @@ class MainWindow(QMainWindow):
             "analysis": self.analysis,
             "library": self.library,
             "editor": self.editor,
+            "ai_split": self.ai_split,
             "split": self.split,
             "live": self.live,
             "ads": self.ads,
@@ -183,12 +187,16 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - имя из Qt
         """Останавливаем фоновые задачи до выхода. Иначе Qt падает с «QThread destroyed while running»."""
+        if not self.publish.confirm_close():
+            event.ignore()
+            return
         self.analysis.shutdown()
         self.library.shutdown()
         self.load_timer.stop()
         self.settings.resources.shutdown()
         self.editor.shutdown()
         self.split.shutdown()
+        self.ai_split.shutdown()
         self.live.shutdown()
         self.publish.shutdown()
         for worker in (self._encoder_worker, self.project._import_worker, self.project._download_worker,
