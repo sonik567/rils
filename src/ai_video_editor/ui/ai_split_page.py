@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.ui.flow_box import FlowBox
+from ai_video_editor.ui.more_button import more_button
 from ai_video_editor.app_platform.paths import cache_dir
 from ai_video_editor.core import ai_split
 from ai_video_editor.core.ad_templates import AdTemplateError
@@ -86,53 +87,55 @@ class AiSplitPage(QWidget):
         self.variants = QListWidget()
         self.variants.currentRowChanged.connect(lambda _row: self._show_preview())
         self.replace_btn = QPushButton("Заменить основной фрагмент")
+        self.replace_btn.setObjectName("primary")
         self.replace_btn.clicked.connect(self._replace)
-        self.preview_btn = QPushButton("Обновить предпросмотр")
-        self.preview_btn.clicked.connect(self._show_preview)
+        self.preview_more = more_button([("Обновить предпросмотр", self._show_preview)])
+        self.preview_btn = self.preview_more.action_map["Обновить предпросмотр"]
         left = QVBoxLayout()
         left.addWidget(QLabel("Предпросмотр варианта (верх — основное, низ — дополнительное)"))
         left.addWidget(self.preview, 1)
         left.addWidget(QLabel("Найденные варианты (отметьте нужные для создания)"))
         left.addWidget(self.variants, 1)
         row = FlowBox()
-        row.addWidget(self.preview_btn)
         row.addWidget(self.replace_btn)
+        row.addWidget(self.preview_more)
         left.addWidget(row)
 
         # Источники
         self.main_edit = QLineEdit()
         self.main_edit.setReadOnly(True)
         self.main_edit.setPlaceholderText("Основное видео: файл или ссылка")
-        self.main_btn = QPushButton("Файл…")
-        self.main_btn.clicked.connect(lambda: self._pick("main"))
         self.main_url = QLineEdit()
         self.main_url.setPlaceholderText("Ссылка YouTube или Twitch")
-        self.main_get = QPushButton("Скачать")
-        self.main_get.clicked.connect(lambda: self._download("main"))
+        self.main_add = more_button([
+            ("Файл на диске…", lambda: self._pick("main")),
+            ("Скачать по ссылке", lambda: self._download("main")),
+        ], text="Добавить ▾")
+        self.main_btn = self.main_add.action_map["Файл на диске…"]
+        self.main_get = self.main_add.action_map["Скачать по ссылке"]
         self.sec_edit = QLineEdit()
         self.sec_edit.setReadOnly(True)
         self.sec_edit.setPlaceholderText("Дополнительное видео: файл или ссылка")
-        self.sec_btn = QPushButton("Файл…")
-        self.sec_btn.clicked.connect(lambda: self._pick("secondary"))
         self.sec_url = QLineEdit()
         self.sec_url.setPlaceholderText("Ссылка YouTube или Twitch")
-        self.sec_get = QPushButton("Скачать")
-        self.sec_get.clicked.connect(lambda: self._download("secondary"))
+        self.sec_add = more_button([
+            ("Файл на диске…", lambda: self._pick("secondary")),
+            ("Скачать по ссылке", lambda: self._download("secondary")),
+        ], text="Добавить ▾")
+        self.sec_btn = self.sec_add.action_map["Файл на диске…"]
+        self.sec_get = self.sec_add.action_map["Скачать по ссылке"]
         sources = QGroupBox("Источники")
         grid = QVBoxLayout(sources)
-        for label, edit, button, url, get in (
-            ("Основное", self.main_edit, self.main_btn, self.main_url, self.main_get),
-            ("Дополнительное", self.sec_edit, self.sec_btn, self.sec_url, self.sec_get),
+        for label, edit, button, url in (
+            ("Основное", self.main_edit, self.main_add, self.main_url),
+            ("Дополнительное", self.sec_edit, self.sec_add, self.sec_url),
         ):
             grid.addWidget(QLabel(label))
             line = QHBoxLayout()
             line.addWidget(edit, 1)
             line.addWidget(button)
             grid.addLayout(line)
-            link = QHBoxLayout()
-            link.addWidget(url, 1)
-            link.addWidget(get)
-            grid.addLayout(link)
+            grid.addWidget(url)
 
         # Настройки
         self.count = QSpinBox()

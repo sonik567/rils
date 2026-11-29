@@ -14,7 +14,6 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
-    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -28,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.ui.flow_box import FlowBox
+from ai_video_editor.ui.more_button import more_button
 from ai_video_editor.core.formatting import format_duration, format_size
 from ai_video_editor.core.importer import analyze_files, collect_media_files
 from ai_video_editor.storage.db import LibraryItem
@@ -74,15 +74,19 @@ class LibraryPage(QWidget):
         self.folder_list.setMaximumWidth(220)
         self.folder_list.currentItemChanged.connect(lambda *_: self.refresh_items())
         self.new_folder_btn = QPushButton("Новая папка")
+        self.new_folder_btn.setObjectName("primary")
         self.new_folder_btn.clicked.connect(self.create_folder)
-        self.rename_folder_btn = QPushButton("Переименовать")
-        self.rename_folder_btn.clicked.connect(self.rename_folder)
-        self.delete_folder_btn = QPushButton("Удалить папку")
-        self.delete_folder_btn.setObjectName("danger")
-        self.delete_folder_btn.clicked.connect(self.delete_folder)
-        folder_buttons = QVBoxLayout()
-        for btn in (self.new_folder_btn, self.rename_folder_btn, self.delete_folder_btn):
-            folder_buttons.addWidget(btn)
+        # Переименование и удаление выбранной папки — в одном меню.
+        self.folder_more = more_button([
+            ("Переименовать папку", self.rename_folder),
+            None,
+            ("Удалить папку", self.delete_folder),
+        ], text="Папка ▾")
+        self.rename_folder_btn = self.folder_more.action_map["Переименовать папку"]
+        self.delete_folder_btn = self.folder_more.action_map["Удалить папку"]
+        folder_buttons = QHBoxLayout()
+        folder_buttons.addWidget(self.new_folder_btn, 1)
+        folder_buttons.addWidget(self.folder_more)
         left = QVBoxLayout()
         left.addWidget(folders_title)
         left.addWidget(self.folder_list, 1)
@@ -135,17 +139,21 @@ class LibraryPage(QWidget):
         self.details.setObjectName("hint")
         self.play_btn = QPushButton("▶ Воспроизвести")
         self.play_btn.clicked.connect(self.toggle_play)
-        self.open_folder_btn = QPushButton("Показать файл на диске")
-        self.open_folder_btn.clicked.connect(self.reveal_selected)
-        self.rename_btn = QPushButton("Переименовать…")
-        self.rename_btn.clicked.connect(self.rename_selected)
-        self.move_btn = QPushButton("Переместить в папку…")
-        self.move_btn.clicked.connect(self.move_selected)
         self.editor_btn = QPushButton("Открыть в редакторе")
+        self.editor_btn.setObjectName("primary")
         self.editor_btn.clicked.connect(self._send_to_editor)
-        self.remove_btn = QPushButton("Убрать из библиотеки")
-        self.remove_btn.setObjectName("danger")
-        self.remove_btn.clicked.connect(self.remove_selected)
+        # Редкие действия с файлом — в «Ещё»; удаление из библиотеки отделено разделителем.
+        self.item_more = more_button([
+            ("Показать файл на диске", self.reveal_selected),
+            ("Переименовать…", self.rename_selected),
+            ("Переместить в папку…", self.move_selected),
+            None,
+            ("Убрать из библиотеки", self.remove_selected),
+        ])
+        self.open_folder_btn = self.item_more.action_map["Показать файл на диске"]
+        self.rename_btn = self.item_more.action_map["Переименовать…"]
+        self.move_btn = self.item_more.action_map["Переместить в папку…"]
+        self.remove_btn = self.item_more.action_map["Убрать из библиотеки"]
         self.preview_stack = QWidget()
         preview_layout = QVBoxLayout(self.preview_stack)
         preview_layout.setContentsMargins(0, 0, 0, 0)
@@ -154,13 +162,10 @@ class LibraryPage(QWidget):
         self.video.setVisible(False)
         self._player.playbackStateChanged.connect(self._on_playback_state)
 
-        actions = QGridLayout()
-        actions.addWidget(self.play_btn, 0, 0)
-        actions.addWidget(self.open_folder_btn, 0, 1)
-        actions.addWidget(self.rename_btn, 1, 0)
-        actions.addWidget(self.move_btn, 1, 1)
-        actions.addWidget(self.editor_btn, 2, 0)
-        actions.addWidget(self.remove_btn, 2, 1)
+        actions = QHBoxLayout()
+        actions.addWidget(self.play_btn)
+        actions.addWidget(self.editor_btn, 1)
+        actions.addWidget(self.item_more)
 
         right = QVBoxLayout()
         right.addWidget(self.preview_stack, 3)
@@ -270,6 +275,7 @@ class LibraryPage(QWidget):
         for btn in (self.play_btn, self.open_folder_btn, self.rename_btn, self.move_btn, self.remove_btn,
                     self.editor_btn):
             btn.setEnabled(has)
+        self.item_more.setEnabled(has)
         if item is None:
             self.details.setText("Выберите материал в списке. Двойной клик запускает предпросмотр.")
             self.image.setText("Выберите файл")

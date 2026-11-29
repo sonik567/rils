@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.ui.flow_box import FlowBox
+from ai_video_editor.ui.more_button import more_button
 from ai_video_editor.core.overlay import IMAGE_EXTENSIONS, KINDS, VIDEO_EXTENSIONS, Layer, OverlayError
 
 KIND_TITLES = {
@@ -60,14 +61,18 @@ class LayerEditor(QWidget):
         for kind in KINDS:
             self.add_kind.addItem(KIND_TITLES[kind], kind)
         self.add_btn = QPushButton("Добавить слой")
+        self.add_btn.setObjectName("primary")
         self.add_btn.clicked.connect(self._add)
-        self.remove_btn = QPushButton("Удалить слой")
-        self.remove_btn.setObjectName("danger")
-        self.remove_btn.clicked.connect(self._remove)
-        self.up_btn = QPushButton("Выше")
-        self.up_btn.clicked.connect(lambda: self._move(-1))
-        self.down_btn = QPushButton("Ниже")
-        self.down_btn.clicked.connect(lambda: self._move(1))
+        # Порядок слоёв и удаление — в одном меню.
+        self.layer_more = more_button([
+            ("Выше", lambda: self._move(-1)),
+            ("Ниже", lambda: self._move(1)),
+            None,
+            ("Удалить слой", self._remove),
+        ])
+        self.up_btn = self.layer_more.action_map["Выше"]
+        self.down_btn = self.layer_more.action_map["Ниже"]
+        self.remove_btn = self.layer_more.action_map["Удалить слой"]
 
         self.file_edit = QLineEdit()
         self.file_edit.setReadOnly(True)
@@ -137,9 +142,7 @@ class LayerEditor(QWidget):
         buttons = FlowBox()
         buttons.addWidget(self.add_kind, 1)
         buttons.addWidget(self.add_btn)
-        buttons.addWidget(self.remove_btn)
-        buttons.addWidget(self.up_btn)
-        buttons.addWidget(self.down_btn)
+        buttons.addWidget(self.layer_more)
 
         left = QVBoxLayout()
         left.addWidget(self.list, 1)
@@ -201,6 +204,7 @@ class LayerEditor(QWidget):
                            self.color_btn, self.bg_btn, self.bg_clear, self.remove_btn, self.up_btn,
                            self.down_btn, self.audio_check, self.volume):
                 widget.setEnabled(enabled)
+            self.layer_more.setEnabled(enabled)
             if layer is None:
                 self.hint.setText("Слоёв пока нет. Выберите вид и нажмите «Добавить слой».")
                 self.file_edit.setText("")

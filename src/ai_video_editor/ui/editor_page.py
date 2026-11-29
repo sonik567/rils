@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.ui.flow_box import FlowBox
+from ai_video_editor.ui.more_button import more_button
 from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDES, ExportSettings, export
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.core.media import MediaError, probe
@@ -111,36 +112,40 @@ class EditorPage(QWidget):
         self.save_btn = QPushButton("Сохранить")
         self.save_btn.setObjectName("primary")
         self.save_btn.clicked.connect(self.save_timeline)
-        self.delete_btn = QPushButton("Удалить монтаж")
-        self.delete_btn.setObjectName("danger")
-        self.delete_btn.clicked.connect(self.delete_timeline)
+        # Отмена, повтор и удаление монтажа — в одном меню, чтобы строка не разрасталась.
+        self.timeline_more = more_button([
+            ("↶ Отменить", self.undo),
+            ("↷ Повторить", self.redo),
+            None,
+            ("Удалить монтаж", self.delete_timeline),
+        ])
+        self.undo_btn = self.timeline_more.action_map["↶ Отменить"]
+        self.redo_btn = self.timeline_more.action_map["↷ Повторить"]
+        self.delete_btn = self.timeline_more.action_map["Удалить монтаж"]
         top = QHBoxLayout()
         top.addWidget(QLabel("Монтаж:"))
         top.addWidget(self.timeline_combo, 1)
         top.addWidget(self.name_edit, 1)
         top.addWidget(self.save_btn)
-        self.undo_btn = QPushButton("↶ Отменить")
-        self.undo_btn.clicked.connect(self.undo)
-        self.redo_btn = QPushButton("↷ Повторить")
-        self.redo_btn.clicked.connect(self.redo)
-        top.addWidget(self.undo_btn)
-        top.addWidget(self.redo_btn)
-        top.addWidget(self.delete_btn)
+        top.addWidget(self.timeline_more)
 
         # Источники из библиотеки
         self.sources = QListWidget()
         self.sources.setObjectName("sources")
         self.sources.setMinimumWidth(180)
         self.sources.setMaximumWidth(260)
-        self.add_source_btn = QPushButton("Добавить целиком в конец")
+        self.add_source_btn = QPushButton("Добавить в конец")
+        self.add_source_btn.setObjectName("primary")
         self.add_source_btn.clicked.connect(self.append_source)
-        self.refresh_sources_btn = QPushButton("Обновить список")
-        self.refresh_sources_btn.clicked.connect(self.refresh_sources)
+        self.sources_more = more_button([("Обновить список", self.refresh_sources)])
+        self.refresh_sources_btn = self.sources_more.action_map["Обновить список"]
+        source_row = QHBoxLayout()
+        source_row.addWidget(self.add_source_btn, 1)
+        source_row.addWidget(self.sources_more)
         left = QVBoxLayout()
         left.addWidget(QLabel("Материалы библиотеки"))
         left.addWidget(self.sources, 1)
-        left.addWidget(self.add_source_btn)
-        left.addWidget(self.refresh_sources_btn)
+        left.addLayout(source_row)
 
         # Предпросмотр
         self.video = QVideoWidget()
@@ -173,8 +178,6 @@ class EditorPage(QWidget):
         self.set_end_btn.clicked.connect(self.set_end_at_playhead)
         self.split_btn = QPushButton("Разрезать в курсоре")
         self.split_btn.clicked.connect(self.split_at_playhead)
-        self.cut_silence_btn = QPushButton("Убрать паузы из фрагмента")
-        self.cut_silence_btn.clicked.connect(self.remove_pauses)
         self.delete_item_btn = QPushButton("Удалить фрагмент")
         self.delete_item_btn.setObjectName("danger")
         self.delete_item_btn.clicked.connect(self.delete_selected)
@@ -183,20 +186,24 @@ class EditorPage(QWidget):
             self.framing.addItem(title, key)
         self.framing.currentIndexChanged.connect(self._on_framing_changed)
         self.framing_label = QLabel("Кадр:")
-        self.up_btn = QPushButton("Выше")
-        self.up_btn.clicked.connect(lambda: self.move_selected(-1))
-        self.down_btn = QPushButton("Ниже")
-        self.down_btn.clicked.connect(lambda: self.move_selected(1))
+        # Редкие действия над фрагментом: паузы и перестановка — в «Ещё».
+        self.fragment_more = more_button([
+            ("Убрать паузы из фрагмента", self.remove_pauses),
+            None,
+            ("Выше", lambda: self.move_selected(-1)),
+            ("Ниже", lambda: self.move_selected(1)),
+        ])
+        self.cut_silence_btn = self.fragment_more.action_map["Убрать паузы из фрагмента"]
+        self.up_btn = self.fragment_more.action_map["Выше"]
+        self.down_btn = self.fragment_more.action_map["Ниже"]
         edit_grid = QGridLayout()
         edit_grid.addWidget(self.set_start_btn, 0, 0)
         edit_grid.addWidget(self.set_end_btn, 0, 1)
         edit_grid.addWidget(self.split_btn, 1, 0)
         edit_grid.addWidget(self.delete_item_btn, 1, 1)
-        edit_grid.addWidget(self.cut_silence_btn, 2, 0)
-        edit_grid.addWidget(self.up_btn, 2, 1)
-        edit_grid.addWidget(self.down_btn, 3, 0)
-        edit_grid.addWidget(self.framing_label, 3, 1)
-        edit_grid.addWidget(self.framing, 4, 0, 1, 2)
+        edit_grid.addWidget(self.fragment_more, 2, 0)
+        edit_grid.addWidget(self.framing_label, 2, 1)
+        edit_grid.addWidget(self.framing, 3, 0, 1, 2)
         right = QVBoxLayout()
         right.addWidget(QLabel("Фрагменты (двойной клик — к началу)"))
         right.addWidget(self.items, 1)
@@ -501,6 +508,7 @@ class EditorPage(QWidget):
         self.framing.setEnabled(has and self.timeline.items[index].kind == "video")
         for btn in (self.set_start_btn, self.set_end_btn, self.delete_item_btn, self.cut_silence_btn):
             btn.setEnabled(has)
+        self.fragment_more.setEnabled(has)
         self.up_btn.setEnabled(has and index > 0)
         self.down_btn.setEnabled(has and index < len(self.timeline.items) - 1)
         self.split_btn.setEnabled(bool(self.timeline.items))

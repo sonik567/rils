@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.ui.flow_box import FlowBox
+from ai_video_editor.ui.more_button import more_button
 from ai_video_editor.app_platform.paths import data_dir
 from ai_video_editor.core.accounts import PLATFORM_TITLES, AccountError, AccountStore
 from ai_video_editor.core.publish import (
@@ -106,23 +107,26 @@ class PublishPage(QWidget):
         self.accounts_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.accounts_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.add_btn = QPushButton("Добавить аккаунт…")
+        self.add_btn.setObjectName("primary")
         self.add_btn.clicked.connect(self.add_account)
         self.login_btn = QPushButton("Войти / войти заново")
         self.login_btn.clicked.connect(self.login_selected)
         self.check_btn = QPushButton("Проверить подключение")
         self.check_btn.clicked.connect(self.check_selected)
-        self.rename_btn = QPushButton("Переименовать…")
-        self.rename_btn.clicked.connect(self.rename_selected)
-        self.disconnect_btn = QPushButton("Отключить")
-        self.disconnect_btn.clicked.connect(self.disconnect_selected)
-        self.remove_btn = QPushButton("Удалить")
-        self.remove_btn.setObjectName("danger")
-        self.remove_btn.clicked.connect(self.remove_selected)
-        self.keys_btn = QPushButton("Проверить ключи приложения")
-        self.keys_btn.clicked.connect(self.refresh_accounts)
+        # Переименование, отключение, удаление и проверка ключей — в одном меню «Ещё».
+        self.account_more = more_button([
+            ("Переименовать…", self.rename_selected),
+            ("Отключить", self.disconnect_selected),
+            ("Проверить ключи приложения", self.refresh_accounts),
+            None,
+            ("Удалить аккаунт", self.remove_selected),
+        ])
+        self.rename_btn = self.account_more.action_map["Переименовать…"]
+        self.disconnect_btn = self.account_more.action_map["Отключить"]
+        self.keys_btn = self.account_more.action_map["Проверить ключи приложения"]
+        self.remove_btn = self.account_more.action_map["Удалить аккаунт"]
         acc_buttons = FlowBox()
-        for button in (self.add_btn, self.login_btn, self.check_btn, self.rename_btn, self.disconnect_btn,
-                       self.remove_btn):
+        for button in (self.add_btn, self.login_btn, self.check_btn, self.account_more):
             acc_buttons.addWidget(button)
         acc_buttons.addStretch(1)
         self.keys_label = QLabel("")
@@ -132,22 +136,21 @@ class PublishPage(QWidget):
         acc_layout = QVBoxLayout(accounts_box)
         acc_layout.addWidget(self.accounts_table)
         acc_layout.addWidget(acc_buttons)
-        keys_row = QHBoxLayout()
-        keys_row.addWidget(self.keys_label, 1)
-        keys_row.addWidget(self.keys_btn)
-        acc_layout.addLayout(keys_row)
+        acc_layout.addWidget(self.keys_label)
 
         # --- пакет
         self.clip_list = QListWidget()
         self.clip_list.setMinimumHeight(120)
         self.acc_list = QListWidget()
         self.acc_list.setMinimumHeight(120)
-        self.refresh_lists_btn = QPushButton("Обновить списки")
-        self.refresh_lists_btn.clicked.connect(self.refresh_lists)
         self.template_combo = QComboBox()
         self.template_combo.currentIndexChanged.connect(self._apply_template)
-        self.save_template_btn = QPushButton("Сохранить шаблон…")
-        self.save_template_btn.clicked.connect(self.save_template)
+        self.template_more = more_button([
+            ("Сохранить шаблон…", self.save_template),
+            ("Обновить списки", self.refresh_lists),
+        ])
+        self.save_template_btn = self.template_more.action_map["Сохранить шаблон…"]
+        self.refresh_lists_btn = self.template_more.action_map["Обновить списки"]
         self.title_edit = QLineEdit("{name}")
         self.title_edit.setPlaceholderText("Название: {name} — имя файла, {n} — номер в пакете")
         self.description = QPlainTextEdit()
@@ -182,7 +185,7 @@ class PublishPage(QWidget):
         pack = QFormLayout(pack_box)
         tpl_row = QHBoxLayout()
         tpl_row.addWidget(self.template_combo, 1)
-        tpl_row.addWidget(self.save_template_btn)
+        tpl_row.addWidget(self.template_more)
         lists_row = QHBoxLayout()
         clips_col = QVBoxLayout()
         clips_col.addWidget(QLabel("Ролики из библиотеки (отметьте):"))
@@ -222,17 +225,21 @@ class PublishPage(QWidget):
         self.pause_btn = QPushButton("Пауза очереди")
         self.pause_btn.setCheckable(True)
         self.pause_btn.toggled.connect(self._toggle_pause)
-        self.cancel_btn = QPushButton("Отменить выбранное")
-        self.cancel_btn.clicked.connect(self.cancel_selected)
-        self.retry_btn = QPushButton("Повторить выбранное")
-        self.retry_btn.clicked.connect(self.retry_selected)
-        self.open_btn = QPushButton("Открыть в браузере")
-        self.open_btn.clicked.connect(self.open_selected)
-        self.refresh_queue_btn = QPushButton("Обновить")
-        self.refresh_queue_btn.clicked.connect(self.refresh_queue)
+        # Действия над выбранной строкой очереди — в одном меню.
+        self.queue_more = more_button([
+            ("Отменить выбранное", self.cancel_selected),
+            ("Повторить выбранное", self.retry_selected),
+            ("Открыть в браузере", self.open_selected),
+            None,
+            ("Обновить", self.refresh_queue),
+        ])
+        self.cancel_btn = self.queue_more.action_map["Отменить выбранное"]
+        self.retry_btn = self.queue_more.action_map["Повторить выбранное"]
+        self.open_btn = self.queue_more.action_map["Открыть в браузере"]
+        self.refresh_queue_btn = self.queue_more.action_map["Обновить"]
         q_buttons = FlowBox()
-        for button in (self.pause_btn, self.cancel_btn, self.retry_btn, self.open_btn, self.refresh_queue_btn):
-            q_buttons.addWidget(button)
+        q_buttons.addWidget(self.pause_btn)
+        q_buttons.addWidget(self.queue_more)
         q_buttons.addStretch(1)
         self.queue_status = QLabel("")
         self.queue_status.setObjectName("hint")

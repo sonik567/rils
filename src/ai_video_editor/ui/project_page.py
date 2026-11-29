@@ -223,16 +223,21 @@ class ProjectPage(QWidget):
         self.clip_list.currentItemChanged.connect(self._on_clip_selected)
 
         self.add_clip_btn = QPushButton("Добавить в ролик")
+        self.add_clip_btn.setObjectName("primary")
         self.add_clip_btn.clicked.connect(self.add_selected_media_to_timeline)
-        self.up_btn = QPushButton("↑")
-        self.up_btn.clicked.connect(lambda: self._move_selected_clip(-1))
-        self.down_btn = QPushButton("↓")
-        self.down_btn.clicked.connect(lambda: self._move_selected_clip(1))
-        self.remove_clip_btn = QPushButton("Убрать")
-        self.remove_clip_btn.clicked.connect(self.remove_selected_clip)
+        # Порядок и удаление выбранного фрагмента — в одном меню.
+        self.clip_more = more_button([
+            ("Выше", lambda: self._move_selected_clip(-1)),
+            ("Ниже", lambda: self._move_selected_clip(1)),
+            None,
+            ("Убрать из ролика", self.remove_selected_clip),
+        ])
+        self.up_btn = self.clip_more.action_map["Выше"]
+        self.down_btn = self.clip_more.action_map["Ниже"]
+        self.remove_clip_btn = self.clip_more.action_map["Убрать из ролика"]
         clip_buttons = FlowBox()
-        for btn in (self.add_clip_btn, self.up_btn, self.down_btn, self.remove_clip_btn):
-            clip_buttons.addWidget(btn)
+        clip_buttons.addWidget(self.add_clip_btn)
+        clip_buttons.addWidget(self.clip_more)
 
         trim_box = QGroupBox("Обрезка выбранного фрагмента")
         trim_form = QFormLayout(trim_box)
