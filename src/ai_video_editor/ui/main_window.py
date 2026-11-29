@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSize, QTimer
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QComboBox,
@@ -21,6 +22,7 @@ from ai_video_editor.core.encoders import load_or_detect
 from ai_video_editor.ui.analysis_page import AnalysisPage
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.editor_page import EditorPage
+from ai_video_editor.ui.theme import FAINT
 from ai_video_editor.ui.library_page import LibraryPage
 from ai_video_editor.ui.live_page import LivePage
 from ai_video_editor.ui.ads_page import AdsPage
@@ -98,7 +100,14 @@ class MainWindow(QMainWindow):
             label = f"{title}  ({stage})" if stage else title
             item = QListWidgetItem(label)
             if key is None:
-                item.setFlags(Qt.ItemFlag.NoItemFlags)  # раздел ещё не реализован, поэтому не кликается
+                # Заголовок группы: мелкие жирные буквы, отступ сверху; не выбирается.
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                heading_font = QFont()
+                heading_font.setPointSizeF(9.0)
+                heading_font.setBold(True)
+                item.setFont(heading_font)
+                item.setForeground(QColor(FAINT))
+                item.setSizeHint(QSize(0, 34))
             else:
                 item.setData(Qt.ItemDataRole.UserRole, key)
             self.nav.addItem(item)

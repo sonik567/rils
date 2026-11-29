@@ -282,6 +282,19 @@ def finish_clip(
     return out
 
 
+def _is_done(meta_path: Path, out: Path, source: Path, req: ClipRequest, aspect: str,
+             settings: AdSettings) -> bool:
+    if not out.exists() or not meta_path.exists():
+        return False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (meta.get("source") == str(source) and meta.get("aspect") == aspect
+            and float(meta.get("start", -1)) == float(req.start) and float(meta.get("end", -1)) == float(req.end)
+            and meta.get("ads") == settings.to_dict())
+
+
 def render_clips_with_ads(
     source: Path,
     requests: Sequence[ClipRequest],
@@ -307,7 +320,7 @@ def render_clips_with_ads(
     out_dir.mkdir(parents=True, exist_ok=True)
     base_dir = out_dir / "_base"
     bases = render_separate_clips(source, requests, base_dir, aspect=aspect, mode=mode, subtitles=None,
-                                  on_progress=on_progress, cancel=cancel)
+                                  on_progress=on_progress, cancel=cancel, resume=True)
     results: list[Path] = []
     total = len(requests)
     try:
@@ -318,6 +331,10 @@ def render_clips_with_ads(
                 on_progress((index - 1) / total, f"Реклама в ролике {index} из {total}")
             stem = clip_stem(index)
             out = out_dir / f"{stem}.mp4"
+            if _is_done(out_dir / f"{stem}.json", out, source, req, aspect, settings):
+                # Готовый ролик с теми же границами и настройками: пропускаем (продолжение после сбоя).
+                results.append(out)
+                continue
             finish_clip(base, out, words=req.words, clip_start=req.start, subtitles=subtitles,
                         settings=settings, ffmpeg=ffmpeg, ffprobe=ffprobe, encoder=encoder,
                         work=base_dir)
@@ -334,7 +351,9 @@ def render_clips_with_ads(
                                                   encoding="utf-8")
             results.append(out)
     finally:
-        shutil.rmtree(base_dir, ignore_errors=True)
+        # Черновики остаются, если пакет прерван: при повторном запуске они пойдут в дело.
+        if len(results) == total:
+            shutil.rmtree(base_dir, ignore_errors=True)
     if on_progress is not None:
         on_progress(1.0, "Готово")
     return results

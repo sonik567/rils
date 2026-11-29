@@ -27,6 +27,7 @@ QListWidget#nav::item:selected {{ background: #232a3d; color: #ffffff; }}
 QListWidget#nav::item:disabled {{ color: #4a4e57; }}
 
 QLabel#title {{ font-size: 22px; font-weight: 600; color: #ffffff; }}
+QLabel#subtitle {{ font-size: 15px; font-weight: 600; color: #ffffff; }}
 QLabel#section {{ font-size: 12px; font-weight: 600; color: {MUTED}; }}
 QLabel#hint {{ color: {FAINT}; }}
 QLabel#status {{ color: {MUTED}; }}
@@ -42,6 +43,7 @@ QPushButton#primary {{ background: {ACCENT}; border: none; color: #ffffff; font-
 QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
 QPushButton#primary:disabled {{ background: #2a3350; color: #7d86a0; }}
 QPushButton#danger:hover {{ background: #4a2428; border-color: #6b3339; }}
+QPushButton:checked {{ background: #2a3f73; border-color: {ACCENT}; color: #ffffff; }}
 QToolButton#more {{
     background: #252932; border: 1px solid #323846; border-radius: 8px; padding: 8px 14px;
 }}
