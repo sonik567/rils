@@ -91,7 +91,7 @@ def main() -> int:
                 window.nav.setCurrentRow(index)
                 app.processEvents()
                 current = window.stack.currentWidget()
-                if current is not window._pages[key]:
+                if current is not window._scroll_for[key]:
                     raise RuntimeError(f"раздел «{title}» не стал активным")
 
             step(f"Раздел «{title}»", open_section)

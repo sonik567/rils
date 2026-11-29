@@ -130,7 +130,8 @@ class EditorPage(QWidget):
         # Источники из библиотеки
         self.sources = QListWidget()
         self.sources.setObjectName("sources")
-        self.sources.setFixedWidth(260)
+        self.sources.setMinimumWidth(180)
+        self.sources.setMaximumWidth(260)
         self.add_source_btn = QPushButton("Добавить целиком в конец")
         self.add_source_btn.clicked.connect(self.append_source)
         self.refresh_sources_btn = QPushButton("Обновить список")
@@ -143,7 +144,7 @@ class EditorPage(QWidget):
 
         # Предпросмотр
         self.video = QVideoWidget()
-        self.video.setMinimumSize(360, 200)
+        self.video.setMinimumSize(240, 140)
         self._player.setVideoOutput(self.video)
         self.playhead_label = QLabel("00:00.0 / 00:00.0")
         self.play_btn = QPushButton("▶ Воспроизвести")

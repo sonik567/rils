@@ -59,7 +59,7 @@ class AdsPage(QWidget):
         self.preview_label = QLabel("Предпросмотр появится здесь")
         self.preview_label.setObjectName("hint")
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_label.setMinimumSize(270, 480)
+        self.preview_label.setMinimumSize(200, 300)
         self.preview_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         self.status = QLabel("")
         self.status.setObjectName("hint")

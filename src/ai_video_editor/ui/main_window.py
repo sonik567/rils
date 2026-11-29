@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -127,7 +128,18 @@ class MainWindow(QMainWindow):
         self._refresh_load()
         self.statusBar().showMessage("Проверка энкодеров…")
         self.start_encoder_check()
+        self._tighten_layout()
         self._select("home")
+
+    def _tighten_layout(self) -> None:
+        """Уменьшаем минимальную ширину, которую задают длинные подписи и списки. Иначе страницы
+        не сжимаются до ширины окна и появляется горизонтальная прокрутка."""
+        for combo in self.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(8)
+        for label in self.findChildren(QLabel):
+            if not label.wordWrap() and not label.pixmap() and len(label.text()) > 32:
+                label.setWordWrap(True)
 
     def _refresh_load(self) -> None:
         snap = self.ctx.governor.snapshot()

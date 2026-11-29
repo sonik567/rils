@@ -81,7 +81,7 @@ class AiSplitPage(QWidget):
         self.preview = QLabel("Предпросмотр появится после анализа")
         self.preview.setObjectName("hint")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumSize(270, 420)
+        self.preview.setMinimumSize(200, 300)
         self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.variants = QListWidget()
         self.variants.currentRowChanged.connect(lambda _row: self._show_preview())

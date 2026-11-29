@@ -187,7 +187,7 @@ class ProjectPage(QWidget):
         self._player.setVideoOutput(self.video)
         self.image_view = QLabel()
         self.image_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_view.setMinimumSize(320, 180)
+        self.image_view.setMinimumSize(240, 135)
         self.preview_stack = QStackedWidget()
         self.preview_stack.addWidget(self.video)
         self.preview_stack.addWidget(self.image_view)

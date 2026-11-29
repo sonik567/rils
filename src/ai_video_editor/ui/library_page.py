@@ -70,7 +70,8 @@ class LibraryPage(QWidget):
         folders_title.setObjectName("subtitle")
         self.folder_list = QListWidget()
         self.folder_list.setObjectName("folders")
-        self.folder_list.setFixedWidth(220)
+        self.folder_list.setMinimumWidth(150)
+        self.folder_list.setMaximumWidth(220)
         self.folder_list.currentItemChanged.connect(lambda *_: self.refresh_items())
         self.new_folder_btn = QPushButton("Новая папка")
         self.new_folder_btn.clicked.connect(self.create_folder)
@@ -123,11 +124,11 @@ class LibraryPage(QWidget):
 
         # Правая колонка: предпросмотр и действия.
         self.video = QVideoWidget()
-        self.video.setMinimumSize(320, 180)
+        self.video.setMinimumSize(240, 135)
         self._player.setVideoOutput(self.video)
         self.image = QLabel("Выберите файл")
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image.setMinimumSize(320, 180)
+        self.image.setMinimumSize(240, 135)
         self.image.setWordWrap(True)
         self.details = QLabel("")
         self.details.setWordWrap(True)
