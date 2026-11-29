@@ -102,6 +102,25 @@ def main() -> int:
         step("Максимизация окна", lambda: (window.showMaximized(), app.processEvents()))
         step("Возврат к обычному окну", lambda: (window.showNormal(), app.processEvents()))
 
+        # 2b. Выход за ширину окна: окно не растёт сверх заданного размера, а на каждом разделе
+        # не появляется горизонтальная прокрутка (значит, кнопки помещаются в окно).
+        for name, size in (("1240×780", (1240, 780)), ("1000×640", (1000, 640))):
+            step(f"Окно {name}: задать размер", lambda size=size: (window.resize(*size), app.processEvents()))
+            for index, (title, key, _stage) in enumerate(NAV_ITEMS):
+                if key is None:
+                    continue
+
+                def check_fit(index=index, key=key, size=size, name=name):
+                    window.nav.setCurrentRow(index)
+                    app.processEvents()
+                    if window.width() > size[0] + 2:
+                        raise RuntimeError(f"окно выросло до {window.width()} px при заданных {size[0]} px")
+                    bar = window._scroll_for[key].horizontalScrollBar()
+                    if bar.maximum() > 0:
+                        raise RuntimeError(f"при окне {name} кнопки выходят за окно: нужна прокрутка на {bar.maximum()} px")
+
+                step(f"Ширина «{title}» при {name}", check_fit)
+
         # 3. Основные кнопки: создание шаблона рекламы, пустой запуск анализа Split Screen
         ads = window._pages["ads"]
         step("Реклама: «Новый шаблон»", lambda: (ads.new_btn.click(), app.processEvents()))
