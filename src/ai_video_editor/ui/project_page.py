@@ -272,7 +272,7 @@ class ProjectPage(QWidget):
         export_form.addRow("Качество:", self.resolution_combo)
         export_form.addRow("Кадры:", self.fps_combo)
         export_form.addRow("Кодек:", self.codec_combo)
-        self.ad = AdChoice(AdTemplateStore(ctx.db))
+        self.ad = AdChoice(AdTemplateStore(self.ctx.db))
         export_form.addRow("Папка:", folder_row)
         export_form.addRow(self.ad)
         export_form.addRow("Кодирование:", self.encoder_label)
