@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.app_platform.paths import data_dir
 from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
 from ai_video_editor.core.encoders import Encoder
@@ -29,8 +30,10 @@ from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDE
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.core.live import LiveError, LiveRecorder, LiveState, resolve_stream
 from ai_video_editor.core.live_pipeline import DetectorConfig, LivePipeline, PipelineState
+from ai_video_editor.core.live_split import split_last
 from ai_video_editor.core.media import MediaError, probe
 from ai_video_editor.core.overlay import make_finisher
+from ai_video_editor.core.split_screen import default_layout
 from ai_video_editor.core.resources import limited, run_limited
 from ai_video_editor.ui.ad_choice import AdChoice
 from ai_video_editor.ui.context import AppContext
@@ -62,6 +65,10 @@ class LivePage(QWidget):
         self._resolve_worker: TaskWorker | None = None
         self._clip_worker: TaskWorker | None = None
         self._stop_worker: TaskWorker | None = None
+        self._split_recorders: tuple[LiveRecorder, LiveRecorder] | None = None
+        self._split_resolve_worker: TaskWorker | None = None
+        self._split_stop_worker: TaskWorker | None = None
+        self._split_clip_worker: TaskWorker | None = None
         self._bridge = _Bridge(self)
         self._bridge.changed.connect(self._on_state)
         self._bridge.pipeline.connect(self._on_pipeline_state)
@@ -182,11 +189,44 @@ class LivePage(QWidget):
         clip_form.addRow(self.ad)
         clip_form.addRow(self.clip_btn)
 
-        buttons = QHBoxLayout()
+        buttons = FlowBox()
         buttons.addWidget(self.start_btn)
         buttons.addWidget(self.pause_btn)
         buttons.addWidget(self.stop_btn)
         buttons.addStretch(1)
+
+        self.split_url2 = QLineEdit()
+        self.split_url2.setPlaceholderText("Вторая ссылка (второй эфир для сплита)")
+        self.split_start_btn = QPushButton("Запустить два эфира")
+        self.split_start_btn.setObjectName("primary")
+        self.split_start_btn.clicked.connect(self.start_split)
+        self.split_save_btn = QPushButton("Сохранить сплит-ролик из последних секунд")
+        self.split_save_btn.setEnabled(False)
+        self.split_save_btn.clicked.connect(self.save_split)
+        self.split_stop_btn = QPushButton("Остановить оба эфира")
+        self.split_stop_btn.setObjectName("danger")
+        self.split_stop_btn.setEnabled(False)
+        self.split_stop_btn.clicked.connect(self.stop_split)
+        self.split_status = QLabel("Сплит эфиров не запущен")
+        self.split_status.setObjectName("hint")
+        self.split_status.setWordWrap(True)
+        split_box = QGroupBox("Сплит двух эфиров в одном кадре")
+        split_layout = QVBoxLayout(split_box)
+        split_hint = QLabel("Первая ссылка — из блока «Источник». Оба потока пишутся в буфер, "
+                            "и по кнопке берутся последние секунды обоих. Потоки начинаются в разное время, "
+                            "поэтому совмещение идёт по концу буферов: рассинхрон может быть около длины сегмента.")
+        split_hint.setObjectName("hint")
+        split_hint.setWordWrap(True)
+        split_form = QFormLayout()
+        split_form.addRow("Вторая ссылка:", self.split_url2)
+        split_buttons = FlowBox()
+        split_buttons.addWidget(self.split_start_btn)
+        split_buttons.addWidget(self.split_stop_btn)
+        split_buttons.addWidget(self.split_save_btn)
+        split_layout.addWidget(split_hint)
+        split_layout.addLayout(split_form)
+        split_layout.addWidget(split_buttons)
+        split_layout.addWidget(self.split_status)
 
         title = QLabel("Прямой эфир")
         title.setObjectName("title")
@@ -205,7 +245,8 @@ class LivePage(QWidget):
         layout.addWidget(source)
         layout.addWidget(auto)
         layout.addWidget(clip)
-        layout.addLayout(buttons)
+        layout.addWidget(split_box)
+        layout.addWidget(buttons)
         layout.addWidget(self.status)
         layout.addWidget(self.details)
         layout.addWidget(self.pipeline_label)
@@ -366,6 +407,109 @@ class LivePage(QWidget):
         title = STATUS_TITLES.get(key, "Ожидание адреса" if key == "resolving" else key)
         self.status.setText(f"{title}: {text}" if text and key != "recording" else title)
 
+    # Live-split
+
+    def start_split(self) -> None:
+        url1 = self.url.text().strip()
+        url2 = self.split_url2.text().strip()
+        if not url1 or not url2:
+            QMessageBox.information(self, "Сплит эфиров", "Вставьте обе ссылки: из блока «Источник» и вторую.")
+            return
+        if not self.ctx.ffmpeg:
+            QMessageBox.warning(self, "Сплит эфиров", "Не найден ffmpeg.")
+            return
+        if self._split_recorders is not None or self._split_resolve_worker is not None:
+            return
+        self.split_start_btn.setEnabled(False)
+        self.split_status.setText("Получаем адреса обоих эфиров…")
+
+        worker = TaskWorker(lambda _report, _cancel: (resolve_stream(url1), resolve_stream(url2)), self)
+        worker.succeeded.connect(lambda pair: self._begin_split(str(pair[0]), str(pair[1])))
+        worker.failed.connect(self._split_failed)
+        worker.finished.connect(lambda: setattr(self, "_split_resolve_worker", None))
+        self._split_resolve_worker = worker
+        worker.start()
+
+    def _begin_split(self, direct1: str, direct2: str) -> None:
+        folder = data_dir() / "live_split" / datetime.now().strftime("%Y%m%d-%H%M%S")
+        started: list[LiveRecorder] = []
+        try:
+            for name, direct in (("a", direct1), ("b", direct2)):
+                rec = LiveRecorder(direct, folder / name, self.ctx.ffmpeg,
+                                   segment_seconds=int(self.segment.value()),
+                                   buffer_seconds=int(self.buffer.value()))
+                rec.start()
+                started.append(rec)
+        except (LiveError, OSError) as exc:
+            for rec in started:
+                rec.stop(timeout=5)
+            self._split_failed(str(exc))
+            return
+        self._split_recorders = (started[0], started[1])
+        self.split_stop_btn.setEnabled(True)
+        self.split_save_btn.setEnabled(True)
+        self.split_status.setText(f"Оба эфира пишутся. Папка: {folder}")
+
+    def _split_failed(self, message: str) -> None:
+        self.split_start_btn.setEnabled(True)
+        self.split_status.setText(f"Не удалось запустить сплит: {message}")
+
+    def stop_split(self) -> None:
+        if self._split_recorders is None or self._split_clip_worker is not None:
+            return
+        first, second = self._split_recorders
+        self.split_stop_btn.setEnabled(False)
+        self.split_save_btn.setEnabled(False)
+        worker = TaskWorker(lambda _report, _cancel: (first.stop(), second.stop()), self)
+        worker.finished.connect(self._on_split_stopped)
+        self._split_stop_worker = worker
+        self.split_status.setText("Останавливаем оба эфира…")
+        worker.start()
+
+    def _on_split_stopped(self) -> None:
+        self._split_recorders = None
+        self.split_start_btn.setEnabled(True)
+        self.split_status.setText("Сплит эфиров остановлен")
+
+    def save_split(self) -> None:
+        if self._split_recorders is None or self._split_clip_worker is not None:
+            return
+        first, second = self._split_recorders
+        if first.available_end() <= 0 or second.available_end() <= 0:
+            QMessageBox.information(self, "Сплит эфиров", "Оба источника ещё не записали сегменты. Подождите.")
+            return
+        settings = self._clip_settings()
+        encoder: Encoder | None = self.ctx.encoder_for(settings.codec)
+        if encoder is None:
+            QMessageBox.warning(self, "Сплит эфиров", "Нет работающего энкодера для выбранного кодека.")
+            return
+        try:
+            finisher = self._finisher(encoder, first.workdir.parent / "ad_text")
+        except LiveError as exc:
+            QMessageBox.warning(self, "Сплит эфиров", str(exc))
+            return
+        seconds = float(self.clip_len.value())
+        out = first.workdir.parent / f"live_split_{datetime.now().strftime('%H%M%S')}.mp4"
+        layout = default_layout(settings.aspect)
+        ffmpeg = self.ctx.ffmpeg
+
+        def job(report, cancel):
+            report(0.1, "Сборка сплит-ролика")
+            clip = split_last(first, second, seconds, out, settings, encoder, ffmpeg, layout=layout,
+                              work_dir=out.parent / "split_parts", cancel=cancel)
+            if finisher is None:
+                return clip
+            report(0.7, "Наложение рекламы")
+            return finisher(clip).replace(out)
+
+        worker = TaskWorker(limited(self.ctx.governor, job), self)
+        worker.succeeded.connect(lambda path: self._add_to_library(Path(str(path)), "Сплит эфиров"))
+        worker.failed.connect(lambda msg: QMessageBox.warning(self, "Сплит эфиров", msg))
+        worker.finished.connect(lambda: setattr(self, "_split_clip_worker", None))
+        self._split_clip_worker = worker
+        self.split_status.setText("Собираем сплит-ролик из буферов обоих эфиров…")
+        worker.start()
+
     # Клипы
 
     def _on_auto_clip(self, path) -> None:
@@ -434,3 +578,6 @@ class LivePage(QWidget):
         target = self.pipeline if self.pipeline is not None else self.recorder
         if target is not None:
             target.stop(timeout=5)
+        if self._split_recorders is not None:
+            for rec in self._split_recorders:
+                rec.stop(timeout=5)
