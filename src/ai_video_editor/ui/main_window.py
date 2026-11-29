@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QScrollArea,
     QStackedWidget,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -62,7 +63,7 @@ class MainWindow(QMainWindow):
 
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(200)
+        self.nav.setFixedWidth(216)
         self.stack = QStackedWidget()
 
         self.analysis = AnalysisPage(ctx)
@@ -116,12 +117,31 @@ class MainWindow(QMainWindow):
         self.analysis.clips_ready.connect(lambda paths: self.library.add_paths(paths, category="clip"))
         self.library.open_in_editor.connect(self.open_in_editor)
 
+        # Верхняя панель: название продукта и текущий раздел, как в профессиональных редакторах.
+        topbar = QFrame()
+        topbar.setObjectName("topbar")
+        top = QHBoxLayout(topbar)
+        top.setContentsMargins(20, 10, 20, 10)
+        badge = QLabel("Rils")
+        badge.setObjectName("badge")
+        self.crumb = QLabel("")
+        self.crumb.setObjectName("crumb")
+        top.addWidget(badge)
+        top.addSpacing(10)
+        top.addWidget(self.crumb)
+        top.addStretch(1)
+
         container = QWidget()
-        layout = QHBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(self.nav)
-        layout.addWidget(self.stack, 1)
+        outer = QVBoxLayout(container)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(topbar)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self.nav)
+        body.addWidget(self.stack, 1)
+        outer.addLayout(body, 1)
         self.setCentralWidget(container)
 
         self.load_label = QLabel("")
@@ -159,6 +179,7 @@ class MainWindow(QMainWindow):
         if current is None:
             return
         key = current.data(Qt.ItemDataRole.UserRole)
+        self.crumb.setText(current.text().split("  (")[0])
         if key in self._pages:
             self.stack.setCurrentWidget(self._scroll_for[key])
             ad_choice = getattr(self._pages[key], "ad", None)

@@ -115,8 +115,20 @@ class AnalysisPage(QWidget):
         self._player.positionChanged.connect(self._on_position)
         self._player.errorOccurred.connect(lambda _e, msg: self.status.setText(f"Ошибка воспроизведения: {msg}"))
 
-        title = QLabel("AI Монтаж")
+        title = QLabel('AI <span style="color:#4f7cff">Монтаж</span>')
         title.setObjectName("title")
+        title.setTextFormat(Qt.TextFormat.RichText)
+        # Подсказки о возможностях, как на витрине: что умеет страница одним взглядом.
+        chips = FlowBox()
+        for text, accent in (("YouTube", False), ("Twitch", False), ("Файл", False),
+                             ("Субтитры", False), ("Перевод", True), ("Реклама", True)):
+            chip = QLabel(text)
+            chip.setObjectName("chipAccent" if accent else "chip")
+            chips.addWidget(chip)
+        header = QHBoxLayout()
+        header.addWidget(title)
+        header.addStretch(1)
+        header.addWidget(chips)
 
         # Проект и его материалы: вместо отдельной страницы «Создание видео».
         self.project_page = ProjectPage(ctx, compact=True)
@@ -218,7 +230,7 @@ class AnalysisPage(QWidget):
         body = QWidget()
         layout = QVBoxLayout(body)
         layout.setContentsMargins(28, 24, 28, 24)
-        layout.addWidget(title)
+        layout.addLayout(header)
         layout.addWidget(project_row)
         layout.addWidget(split, 1)
         self.project_page.media_changed.connect(self._on_media_library_changed)

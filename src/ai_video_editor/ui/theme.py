@@ -23,10 +23,22 @@ QScrollArea > QWidget > QWidget {{ background: {BG}; }}
 QListWidget#nav {{ background: #101114; border: none; padding: 14px 8px; outline: 0; }}
 QListWidget#nav::item {{ padding: 10px 14px; border-radius: 8px; margin: 2px 0; color: {MUTED}; }}
 QListWidget#nav::item:hover {{ background: #1a1d24; color: {TEXT}; }}
-QListWidget#nav::item:selected {{ background: #232a3d; color: #ffffff; }}
+QListWidget#nav::item:selected {{ background: #232a3d; color: #ffffff; border-left: 3px solid {ACCENT}; border-radius: 8px; }}
 QListWidget#nav::item:disabled {{ color: #4a4e57; }}
 
+QFrame#topbar {{ background: #111216; border-bottom: 1px solid {BORDER}; }}
+QLabel#badge {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {ACCENT}, stop:1 #8b5cf6);
+    color: #ffffff; font-weight: 700; font-size: 13px; border-radius: 8px; padding: 4px 10px;
+}}
+QLabel#crumb {{ font-size: 15px; font-weight: 600; color: {TEXT}; }}
 QLabel#title {{ font-size: 22px; font-weight: 600; color: #ffffff; }}
+QLabel#chip {{
+    background: {PANEL}; border: 1px solid {BORDER}; border-radius: 12px; padding: 4px 10px; color: {MUTED}; font-size: 12px;
+}}
+QLabel#chipAccent {{
+    background: #232a3d; border: 1px solid #2f3e66; border-radius: 12px; padding: 4px 10px; color: #b9c8ff; font-size: 12px;
+}}
 QLabel#subtitle {{ font-size: 15px; font-weight: 600; color: #ffffff; }}
 QLabel#section {{ font-size: 12px; font-weight: 600; color: {MUTED}; }}
 QLabel#hint {{ color: {FAINT}; }}
@@ -39,8 +51,13 @@ QPushButton {{
 QPushButton:hover {{ background: #2d3340; border-color: #3d4456; }}
 QPushButton:pressed {{ background: #1f232b; }}
 QPushButton:disabled {{ color: #4f535c; background: #1c1f25; border-color: #272b33; }}
-QPushButton#primary {{ background: {ACCENT}; border: none; color: #ffffff; font-weight: 600; }}
-QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
+QPushButton#primary {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {ACCENT}, stop:1 #6f63ff);
+    border: none; color: #ffffff; font-weight: 600;
+}}
+QPushButton#primary:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {ACCENT_HOVER}, stop:1 #7f75ff);
+}}
 QPushButton#primary:disabled {{ background: #2a3350; color: #7d86a0; }}
 QPushButton#danger:hover {{ background: #4a2428; border-color: #6b3339; }}
 QPushButton:checked {{ background: #2a3f73; border-color: {ACCENT}; color: #ffffff; }}
