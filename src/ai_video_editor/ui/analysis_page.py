@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.ui.more_button import more_button
+from ai_video_editor.core.translate import TARGET_LANGUAGES, ArgosTranslator, translate_segments
 from ai_video_editor.ui.ad_insert_box import AdInsertBox
 from ai_video_editor.ui.project_page import ProjectPage
 from ai_video_editor.app_platform.paths import cache_dir
@@ -95,6 +96,12 @@ class AnalysisPage(QWidget):
         self._preview_worker: TaskWorker | None = None
         self._candidates: list[Candidate] = []
         self._transcript: list[dict] = []
+        # Перевод субтитров: язык, переведённые сегменты и кэш на время сессии.
+        self._source_language = ""
+        self._sub_lang = ""
+        self._sub_segments: list[dict] = []
+        self._translated: dict[str, list[dict]] = {}
+        self._translate_worker: TaskWorker | None = None
         self._media_ids: list[int] = []
         self._media_paths: list[Path] = []
         self._pending_seek_ms: int | None = None
@@ -276,7 +283,14 @@ class AnalysisPage(QWidget):
         top.addStretch(1)
         top.addWidget(self.moment_more)
 
+        self.sub_lang_combo = QComboBox()
+        self.sub_lang_combo.addItem("Как в видео", "")
+        for code, name in TARGET_LANGUAGES:
+            self.sub_lang_combo.addItem(name, code)
+        self.sub_lang_combo.currentIndexChanged.connect(self._on_sub_language)
         subtitle_row = FlowBox()
+        subtitle_row.addWidget(QLabel("Язык субтитров:"))
+        subtitle_row.addWidget(self.sub_lang_combo)
         subtitle_row.addWidget(self.subtitle_more)
         subtitle_row.addStretch(1)
         subtitle_row.addWidget(self.sub_status, 2)
@@ -332,6 +346,7 @@ class AnalysisPage(QWidget):
         self.project_id = project_id
         self._candidates = []
         self._transcript = []
+        self._reset_sub_language()
         self.results.clear()
         self.transcript_list.clear()
         self.media_combo.blockSignals(True)
@@ -542,6 +557,8 @@ class AnalysisPage(QWidget):
         single = len(self._selected_candidates()) == 1 and bool(self._candidates)
         self.subtitle_more.setEnabled(single)
         self.preview_sub_btn.setEnabled(single and self._preview_worker is None)
+        # Правка слов относится к исходному языку, поэтому у перевода она выключена.
+        self.edit_words_btn.setEnabled(single and not self._sub_lang)
 
     # Предпросмотр
 
@@ -586,6 +603,7 @@ class AnalysisPage(QWidget):
         """Единый источник данных: моменты и транскрипция читаются из одного сохранённого анализа."""
         self._candidates = []
         self._transcript = []
+        self._reset_sub_language()
         self.results.clear()
         self.transcript_list.clear()
         self._set_moment_controls(False)
@@ -599,6 +617,7 @@ class AnalysisPage(QWidget):
         self._candidates = saved["candidates"]
         self._refresh_moments()
         self._transcript = list(saved["segments"])
+        self._source_language = str(saved.get("language") or "")
         for seg in self._transcript:
             start, end = float(seg.get("start", 0.0)), float(seg.get("end", 0.0))
             text = str(seg.get("text", "")).strip()
@@ -656,10 +675,10 @@ class AnalysisPage(QWidget):
         # Файлы нумеруются в порядке времени в исходном видео: clip_01 — самый ранний момент.
         chosen = [self._candidates[i] for i in indices]
         chosen.sort(key=lambda c: c.start)
-        edits = self._word_edits()
+        edits = self._sub_edits()
         requests = [
             ClipRequest(c.start, c.end, c.title, c.score, c.text,
-                        words=tuple(subs.words_for_moment(self._transcript, c.start, c.end, edits)))
+                        words=tuple(subs.words_for_moment(self._subtitle_segments(), c.start, c.end, edits)))
             for c in chosen
         ]
         aspect = self.aspect_combo.currentData()
@@ -753,8 +772,82 @@ class AnalysisPage(QWidget):
             return None
         return chosen[0]
 
+    # Язык субтитров ---------------------------------------------------------
+
+    def _subtitle_segments(self) -> list[dict]:
+        """Сегменты для субтитров: переведённые, если выбран язык, иначе исходные."""
+        return self._sub_segments if self._sub_lang and self._sub_segments else self._transcript
+
+    def _sub_edits(self) -> dict:
+        return {} if self._sub_lang else self._word_edits()
+
+    def _reset_sub_language(self) -> None:
+        self._sub_lang = ""
+        self._sub_segments = []
+        self._translated = {}
+        self.sub_lang_combo.blockSignals(True)
+        self.sub_lang_combo.setCurrentIndex(0)
+        self.sub_lang_combo.blockSignals(False)
+
+    def _on_sub_language(self, _index: int) -> None:
+        code = str(self.sub_lang_combo.currentData() or "")
+        if code == self._sub_lang:
+            return
+        if not code:
+            self._sub_lang = ""
+            self._sub_segments = []
+            self.sub_status.setText("Субтитры на языке видео")
+            self._update_subtitle_buttons()
+            return
+        if not self._transcript:
+            self._revert_sub_language("Сначала выполните AI-анализ этого видео.")
+            return
+        if code in self._translated:
+            self._apply_translation(code, self._translated[code])
+            return
+        source = self._source_language or "ru"
+        segments = list(self._transcript)
+
+        def job(_report, _cancel):
+            translator = ArgosTranslator()
+            if not translator.has_pair(source, code):
+                translator.install_pair(source, code)  # первый раз нужен интернет
+            return translate_segments(segments, translator, source, code)
+
+        worker = TaskWorker(job, self)
+        worker.succeeded.connect(lambda result: self._on_translated(code, result))
+        worker.failed.connect(lambda msg: self._revert_sub_language(msg))
+        worker.finished.connect(lambda: setattr(self, "_translate_worker", None))
+        self._translate_worker = worker
+        self.sub_lang_combo.setEnabled(False)
+        self.sub_status.setText("Переводим субтитры… это может занять несколько минут")
+        worker.start()
+
+    def _on_translated(self, code: str, segments: object) -> None:
+        self.sub_lang_combo.setEnabled(True)
+        self._translated[code] = list(segments)  # type: ignore[arg-type]
+        self._apply_translation(code, self._translated[code])
+
+    def _apply_translation(self, code: str, segments: list[dict]) -> None:
+        self._sub_lang = code
+        self._sub_segments = segments
+        self.sub_lang_combo.setEnabled(True)
+        self.sub_status.setText("Субтитры переведены. Ролики получат текст на выбранном языке.")
+        self._update_subtitle_buttons()
+
+    def _revert_sub_language(self, message: str) -> None:
+        self.sub_lang_combo.setEnabled(True)
+        self.sub_lang_combo.blockSignals(True)
+        self.sub_lang_combo.setCurrentIndex(0)
+        self.sub_lang_combo.blockSignals(False)
+        self._sub_lang = ""
+        self._sub_segments = []
+        self.sub_status.setText("Перевод не выполнен")
+        self._update_subtitle_buttons()
+        QMessageBox.warning(self, "Перевод субтитров", message)
+
     def _moment_request(self, cand: Candidate) -> ClipRequest:
-        words = subs.words_for_moment(self._transcript, cand.start, cand.end, self._word_edits())
+        words = subs.words_for_moment(self._subtitle_segments(), cand.start, cand.end, self._sub_edits())
         return ClipRequest(cand.start, cand.end, cand.title, cand.score, cand.text, words=tuple(words))
 
     def preview_subtitles(self) -> None:
