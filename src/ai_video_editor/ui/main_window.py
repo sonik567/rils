@@ -22,6 +22,7 @@ from ai_video_editor.ui.home_page import HomePage
 from ai_video_editor.ui.library_page import LibraryPage
 from ai_video_editor.ui.live_page import LivePage
 from ai_video_editor.ui.project_page import ProjectPage
+from ai_video_editor.ui.ads_page import AdsPage
 from ai_video_editor.ui.publish_page import PublishPage
 from ai_video_editor.ui.settings_page import SettingsPage
 from ai_video_editor.ui.split_page import SplitPage
@@ -35,6 +36,7 @@ NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
     ("Редактор", "editor", ""),
     ("Split Screen", "split", ""),
     ("Live-запись", "live", ""),
+    ("Реклама", "ads", ""),
     ("Публикация", "publish", ""),
     ("Библиотека", "library", ""),
     ("Настройки", "settings", ""),
@@ -61,6 +63,7 @@ class MainWindow(QMainWindow):
         self.editor = EditorPage(ctx)
         self.split = SplitPage(ctx)
         self.live = LivePage(ctx)
+        self.ads = AdsPage(ctx)
         self.publish = PublishPage(ctx)
         self.settings = SettingsPage(ctx, on_recheck=self.start_encoder_check)
         self._pages: dict[str, QWidget] = {
@@ -71,6 +74,7 @@ class MainWindow(QMainWindow):
             "editor": self.editor,
             "split": self.split,
             "live": self.live,
+            "ads": self.ads,
             "publish": self.publish,
             "settings": self.settings,
         }
@@ -126,12 +130,17 @@ class MainWindow(QMainWindow):
         key = current.data(Qt.ItemDataRole.UserRole)
         if key in self._pages:
             self.stack.setCurrentWidget(self._pages[key])
+            ad_choice = getattr(self._pages[key], "ad", None)
+            if ad_choice is not None and hasattr(ad_choice, "refresh"):
+                ad_choice.refresh()  # шаблоны могли измениться на странице «Реклама»
             if key == "library":
                 self.library.refresh()
             if key == "publish":
-                self.publish.refresh_clips()
                 self.publish.refresh_accounts()
-                self.publish.refresh_history()
+                self.publish.refresh_lists()
+                self.publish.refresh_queue()
+            if key == "ads":
+                self.ads.refresh()
             if key == "split":
                 self.split.refresh_sources()
             if key == "editor":

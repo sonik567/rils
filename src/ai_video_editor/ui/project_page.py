@@ -48,6 +48,8 @@ from ai_video_editor.core.formatting import format_duration, format_size
 from ai_video_editor.core.importer import analyze_files, collect_media_files
 from ai_video_editor.core.resources import limited
 from ai_video_editor.storage.db import ClipRow, MediaRow
+from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
+from ai_video_editor.ui.ad_choice import AdChoice
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
 
@@ -270,7 +272,9 @@ class ProjectPage(QWidget):
         export_form.addRow("Качество:", self.resolution_combo)
         export_form.addRow("Кадры:", self.fps_combo)
         export_form.addRow("Кодек:", self.codec_combo)
+        self.ad = AdChoice(AdTemplateStore(ctx.db))
         export_form.addRow("Папка:", folder_row)
+        export_form.addRow(self.ad)
         export_form.addRow("Кодирование:", self.encoder_label)
         export_form.addRow(self.estimate_label)
 
@@ -803,6 +807,12 @@ class ProjectPage(QWidget):
             return
         output = self._output_path(settings)
         ffmpeg = self.ctx.ffmpeg
+        try:
+            template = self.ad.template()
+        except AdTemplateError as exc:
+            QMessageBox.warning(self, "Экспорт", str(exc))
+            return
+        text_dir = self.ctx.thumbs_dir / "ad_text"
 
         worker = TaskWorker(
             limited(self.ctx.governor, lambda report, cancel: export(
@@ -814,6 +824,8 @@ class ProjectPage(QWidget):
                 on_progress=lambda fraction: report(fraction, "Экспорт"),
                 cancel=cancel,
                 threads=self.ctx.governor.threads(),
+                overlay=template,
+                text_dir=text_dir,
             )),
             self,
         )

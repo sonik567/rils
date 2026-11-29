@@ -31,10 +31,13 @@ from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDE
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.core.media import MediaError, probe
 from ai_video_editor.app_platform.paths import cache_dir
+from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
 from ai_video_editor.core.clips import render_subtitled
+from ai_video_editor.core.overlay import make_finisher
 from ai_video_editor.core.resources import limited
 from ai_video_editor.core.silence import cut_items_for_item
 from ai_video_editor.core.timeline_subtitles import timeline_words
+from ai_video_editor.ui.ad_choice import AdChoice
 from ai_video_editor.ui.subtitle_panel import SubtitlePanel
 from ai_video_editor.core.timeline import Timeline, TimelineError, TimelineItem
 from ai_video_editor.storage.db import LibraryItem
@@ -210,6 +213,7 @@ class EditorPage(QWidget):
         self.folder_edit = QLineEdit(_default_output_folder())
         self.folder_btn = QPushButton("Папка…")
         self.folder_btn.clicked.connect(self._pick_folder)
+        self.ad = AdChoice(AdTemplateStore(self.ctx.db))
         self.export_btn = QPushButton("Экспортировать монтаж")
         self.export_btn.setObjectName("primary")
         self.export_btn.clicked.connect(self.start_export)
@@ -232,6 +236,7 @@ class EditorPage(QWidget):
         export_grid.addWidget(QLabel("Папка"), 2, 0)
         export_grid.addWidget(self.folder_edit, 2, 1, 1, 2)
         export_grid.addWidget(self.folder_btn, 2, 3)
+        export_grid.addWidget(self.ad, 3, 0, 1, 4)
         self.subtitle_panel = SubtitlePanel()
         export_row = QHBoxLayout()
         export_row.addWidget(self.export_btn)
@@ -658,6 +663,14 @@ class EditorPage(QWidget):
             return
         output = self._output_path()
         ffmpeg, ffprobe = self.ctx.ffmpeg, self.ctx.ffprobe
+        try:
+            template = self.ad.template()
+        except AdTemplateError as exc:
+            QMessageBox.warning(self, "Экспорт", str(exc))
+            return
+        overlay = template
+        text_dir = self.ctx.thumbs_dir / "ad_text"
+        finisher = make_finisher(overlay, ffmpeg, ffprobe or "ffprobe", encoder, text_dir)
 
         style = self.subtitle_panel.style()
         threads = self.ctx.governor.threads()
@@ -671,7 +684,7 @@ class EditorPage(QWidget):
             if not style.enabled:
                 return export(segments, settings, encoder, output, ffmpeg,
                               on_progress=lambda fraction: report(fraction, "Экспорт"), cancel=cancel,
-                              threads=threads)
+                              threads=threads, overlay=overlay, text_dir=text_dir)
             # Сначала монтаж без субтитров, затем речь вшивается на его шкале времени.
             plain = output.with_name(f"{output.stem}.plain.mp4")
             try:
@@ -683,7 +696,7 @@ class EditorPage(QWidget):
                 return render_subtitled(plain, duration, words, output, aspect=settings.aspect,
                                         subtitles=style,
                                         on_progress=lambda fraction: report(0.5 + fraction * 0.5, "Субтитры"),
-                                        cancel=cancel)
+                                        cancel=cancel, finish=finisher)
             finally:
                 plain.unlink(missing_ok=True)
 

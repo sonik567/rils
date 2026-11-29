@@ -164,8 +164,12 @@ def render_separate_clips(
     on_progress: Optional[ProgressFn] = None,
     cancel: Optional[threading.Event] = None,
     resume: bool = False,
+    finish: Optional[Callable[[Path], Path]] = None,
 ) -> list[Path]:
     """Возвращает пути к созданным MP4 по порядку запроса.
+
+    finish — шаг после рендера готового клипа (например, наложение рекламных слоёв).
+    Получает временный файл и возвращает файл для переименования в итоговый.
 
     resume=True пропускает ролики, которые уже готовы и совпадают по источнику, границам
     и формату (по clip_NN.json). Так пакет можно продолжить после сбоя или отмены без пересоздания.
@@ -199,10 +203,11 @@ def render_separate_clips(
             _render_clip_file(source, req, partial, end=req.end, aspect=aspect, mode=mode, plan=plan,
                               subtitles=subtitles, stem=stem, out_dir=out_dir,
                               on_progress=clip_progress, cancel=cancel)
+            ready = finish(partial) if finish is not None else partial
         except BaseException:
             partial.unlink(missing_ok=True)
             raise
-        partial.replace(out)
+        ready.replace(out)
 
         meta = {
             "index": index, "file": out.name, "start": req.start, "end": req.end,
@@ -261,6 +266,7 @@ def render_subtitled(
     subtitles: SubtitleStyle,
     on_progress: Optional[ProgressFn] = None,
     cancel: Optional[threading.Event] = None,
+    finish: Optional[Callable[[Path], Path]] = None,
 ) -> Path:
     """Вшивает субтитры в готовый файл. words — слова на шкале этого файла (секунды от нуля).
 
@@ -276,8 +282,9 @@ def render_subtitled(
         _render_clip_file(source, req, partial, end=duration, aspect=aspect, mode="blur", plan=plan,
                           subtitles=subtitles, stem=out.stem, out_dir=out.parent,
                           on_progress=on_progress, cancel=cancel)
+        ready = finish(partial) if finish is not None else partial
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
-    partial.replace(out)
+    ready.replace(out)
     return out

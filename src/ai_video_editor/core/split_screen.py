@@ -130,6 +130,8 @@ def filter_graph(
     duration_mode: str = "shortest",
     custom_duration: float | None = None,
     with_audio: bool = True,
+    overlay=None,
+    text_dir: Path | None = None,
 ) -> tuple[list[str], list[str], float]:
     """Входы ffmpeg, цепочки filter_complex и длительность. Общий граф для экспорта и предпросмотра.
 
@@ -174,6 +176,17 @@ def filter_graph(
 
     stack = "vstack" if layout == "top_bottom" else "hstack"
     graph.append(f"[v0][v1]{stack}=inputs=2[vout]")
+    if overlay is not None and not overlay.is_empty:
+        if text_dir is None:
+            raise SplitError("Для наложения слоёв нужна папка для текстовых слоёв")
+        from ai_video_editor.core.overlay import build_plan
+
+        plan = build_plan(overlay, width, height, inputs.count("-i"), "vout", "vfinal", text_dir,
+                          duration=duration)
+        inputs = inputs + plan.inputs
+        graph.extend(plan.filters)
+    else:
+        graph.append("[vout]null[vfinal]")
 
     if not with_audio:
         return inputs, graph, duration
@@ -198,16 +211,18 @@ def build_args(
     ratio: float = 0.5,
     duration_mode: str = "shortest",
     custom_duration: float | None = None,
+    overlay=None,
+    text_dir: Path | None = None,
 ) -> tuple[list[str], float]:
     """Возвращает аргументы ffmpeg и длительность результата."""
     inputs, graph, duration = filter_graph(sources, layout, settings, audio_index, ratio,
-                                           duration_mode, custom_duration)
+                                           duration_mode, custom_duration, overlay=overlay, text_dir=text_dir)
     width, height = frame_size(settings.aspect, settings.short_side)
     args: list[str] = ["-hide_banner", "-y", *inputs]
     bitrate = video_bitrate(width, height, settings.fps, settings.codec)
     args += [
         "-filter_complex", ";".join(graph),
-        "-map", "[vout]", "-map", "[aout]",
+        "-map", "[vfinal]", "-map", "[aout]",
         "-t", f"{duration:.3f}",
         "-c:v", encoder.name,
         "-b:v", str(bitrate),
@@ -237,17 +252,20 @@ def render_preview(
     duration_mode: str = "shortest",
     custom_duration: float | None = None,
     audio_index: int = 0,
+    overlay=None,
+    text_dir: Path | None = None,
 ) -> Path:
     """Один кадр результата в PNG: тот же граф, что и при экспорте, без кодирования видео."""
     inputs, graph, duration = filter_graph(sources, layout, settings, audio_index, ratio,
-                                           duration_mode, custom_duration, with_audio=False)
+                                           duration_mode, custom_duration, with_audio=False,
+                                           overlay=overlay, text_dir=text_dir)
     at = min(max(0.0, at), max(0.0, duration - 0.04))
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     args = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *inputs,
         "-filter_complex", ";".join(graph),
-        "-map", "[vout]", "-ss", f"{at:.3f}", "-frames:v", "1", str(output),
+        "-map", "[vfinal]", "-ss", f"{at:.3f}", "-frames:v", "1", str(output),
     ]
     try:
         completed = subprocess.run(args, capture_output=True, timeout=120)
@@ -273,13 +291,15 @@ def render_split(
     ratio: float = 0.5,
     duration_mode: str = "shortest",
     custom_duration: float | None = None,
+    overlay=None,
+    text_dir: Path | None = None,
 ) -> Path:
     """Пишет во временный файл и переименовывает по завершении, как core.export."""
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     partial = output.with_name(f"{output.stem}.partial{output.suffix}")
     args, duration = build_args(sources, layout, settings, encoder, partial, audio_index, threads,
-                                ratio, duration_mode, custom_duration)
+                                ratio, duration_mode, custom_duration, overlay=overlay, text_dir=text_dir)
     try:
         run_ffmpeg(ffmpeg, args, duration=duration, on_progress=on_progress, cancel=cancel)
     except BaseException:

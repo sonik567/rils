@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
 from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDES, ExportSettings
 from ai_video_editor.core.media import MediaError, probe
 from ai_video_editor.core.resources import limited
@@ -49,6 +50,7 @@ from ai_video_editor.core.split_screen import (
     shift_pan,
     validate,
 )
+from ai_video_editor.ui.ad_choice import AdChoice
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
 
@@ -285,6 +287,8 @@ class SplitPage(QWidget):
         self.codec.setCurrentIndex(self.codec.findData(defaults.codec))
         self._on_aspect()
 
+        self.ad = AdChoice(AdTemplateStore(ctx.db))
+        self.ad.combo.currentIndexChanged.connect(self.schedule_preview_refresh)
         self.folder_edit = QLineEdit(_default_output_folder())
         self.folder_btn = QPushButton("Папка…")
         self.folder_btn.clicked.connect(self._pick_folder)
@@ -340,6 +344,7 @@ class SplitPage(QWidget):
         grid.addWidget(QLabel("Папка"), 5, 0)
         grid.addWidget(self.folder_edit, 5, 1, 1, 2)
         grid.addWidget(self.folder_btn, 5, 3)
+        grid.addWidget(self.ad, 6, 0, 1, 4)
 
         preview_box = QGroupBox("Предпросмотр")
         pv = QVBoxLayout(preview_box)
@@ -476,10 +481,17 @@ class SplitPage(QWidget):
         mode, custom = self._duration()
         ffmpeg = self.ctx.ffmpeg
         out = self.ctx.thumbs_dir / "split_preview.png"
+        try:
+            template = self.ad.template()
+        except AdTemplateError as exc:
+            self.preview_status.setText(str(exc))
+            return
+        text_dir = self.ctx.thumbs_dir / "ad_text"
 
         def job(report, cancel):
             return render_preview(list(sources), layout, settings, out, ffmpeg, at=0.0, ratio=ratio,
-                                  duration_mode=mode, custom_duration=custom, audio_index=audio_index)
+                                  duration_mode=mode, custom_duration=custom, audio_index=audio_index,
+                                  overlay=template, text_dir=text_dir)
 
         self._preview_request += 1
         worker = TaskWorker(limited(self.ctx.governor, job), self)
@@ -540,13 +552,20 @@ class SplitPage(QWidget):
         mode, custom = self._duration()
         ffmpeg, ffprobe = self.ctx.ffmpeg, self.ctx.ffprobe
         threads = self.ctx.governor.threads()
+        try:
+            template = self.ad.template()
+        except AdTemplateError as exc:
+            QMessageBox.warning(self, "Split Screen", str(exc))
+            return
+        text_dir = self.ctx.thumbs_dir / "ad_text"
 
         def job(report, cancel):
             return render_split([first, second], layout, settings, encoder, output, ffmpeg,
                                 audio_index=audio_index,
                                 on_progress=lambda fraction: report(fraction, "Split Screen"),
                                 cancel=cancel, threads=threads, ratio=ratio,
-                                duration_mode=mode, custom_duration=custom)
+                                duration_mode=mode, custom_duration=custom,
+                                overlay=template, text_dir=text_dir)
 
         worker = TaskWorker(limited(self.ctx.governor, job), self)
         worker.progress.connect(lambda fraction, _t: self.progress.setValue(int(fraction * 100)))

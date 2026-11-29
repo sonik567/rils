@@ -23,13 +23,16 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.app_platform.paths import data_dir
+from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
 from ai_video_editor.core.encoders import Encoder
 from ai_video_editor.core.export import ASPECTS, CODECS, FPS_OPTIONS, SHORT_SIDES, ExportSettings
 from ai_video_editor.core.formatting import format_duration
 from ai_video_editor.core.live import LiveError, LiveRecorder, LiveState, resolve_stream
 from ai_video_editor.core.live_pipeline import DetectorConfig, LivePipeline, PipelineState
 from ai_video_editor.core.media import MediaError, probe
+from ai_video_editor.core.overlay import make_finisher
 from ai_video_editor.core.resources import limited, run_limited
+from ai_video_editor.ui.ad_choice import AdChoice
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.workers import TaskWorker
 
@@ -118,6 +121,8 @@ class LivePage(QWidget):
         self.fps.setCurrentIndex(self.fps.findData(defaults.fps))
         self.codec.setCurrentIndex(self.codec.findData(defaults.codec))
 
+        self.ad = AdChoice(AdTemplateStore(ctx.db))
+
         self.start_btn = QPushButton("Начать запись")
         self.start_btn.setObjectName("primary")
         self.start_btn.clicked.connect(self.start_recording)
@@ -174,6 +179,7 @@ class LivePage(QWidget):
         clip_form.addRow("Разрешение:", self.short_side)
         clip_form.addRow("FPS:", self.fps)
         clip_form.addRow("Кодек:", self.codec)
+        clip_form.addRow(self.ad)
         clip_form.addRow(self.clip_btn)
 
         buttons = QHBoxLayout()
@@ -262,7 +268,15 @@ class LivePage(QWidget):
         encoder = self.ctx.encoder_for(settings.codec)
         if encoder is None:
             raise LiveError("Нет работающего энкодера для выбранного кодека")
+        finisher = self._finisher(encoder, folder / "ad_text")
         governor = self.ctx.governor
+
+        def finish(raw: Path, final: Path) -> Path:
+            if finisher is None:
+                return raw
+            produced = finisher(raw)  # слои накладываются на сохранённый клип
+            return produced.replace(final)
+
         return LivePipeline(
             self.recorder,
             folder / "moments",
@@ -274,9 +288,18 @@ class LivePage(QWidget):
             detector=DetectorConfig(threshold_db=float(self.threshold.value()),
                                     cooldown=float(self.cooldown.value())),
             run_limited=lambda fn: run_limited(governor, fn),
+            finish=finish,
             on_state=self._bridge.pipeline.emit,
             on_clip=self._bridge.clip.emit,
         )
+
+    def _finisher(self, encoder: Encoder, text_dir: Path):
+        """Шаг наложения по выбору рекламного шаблона. None — реклама не нужна."""
+        try:
+            template = self.ad.template()
+        except AdTemplateError as exc:
+            raise LiveError(str(exc)) from exc
+        return make_finisher(template, self.ctx.ffmpeg, self.ctx.ffprobe or "ffprobe", encoder, text_dir)
 
     def _clip_settings(self) -> ExportSettings:
         return ExportSettings(
@@ -366,9 +389,19 @@ class LivePage(QWidget):
         recorder = self.recorder
         ffmpeg = self.ctx.ffmpeg
 
+        try:
+            finisher = self._finisher(encoder, recorder.workdir / "ad_text")
+        except LiveError as exc:
+            QMessageBox.warning(self, "Ролик", str(exc))
+            return
+
         def job(report, cancel):
             report(0.1, "Сборка ролика")
-            return recorder.clip_last(seconds, out, settings, encoder, ffmpeg, cancel=cancel, has_audio=has_audio)
+            clip = recorder.clip_last(seconds, out, settings, encoder, ffmpeg, cancel=cancel, has_audio=has_audio)
+            if finisher is None:
+                return clip
+            report(0.6, "Наложение рекламы")
+            return finisher(clip).replace(out)
 
         worker = TaskWorker(limited(self.ctx.governor, job), self)
         worker.succeeded.connect(lambda path: self._add_to_library(Path(str(path)), "Ролик"))

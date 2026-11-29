@@ -115,6 +115,8 @@ def build_args(
     settings: ExportSettings,
     encoder: Encoder,
     output: Path,
+    overlay: "OverlayTemplate | None" = None,
+    text_dir: Path | None = None,
 ) -> list[str]:
     if not segments:
         raise ValueError("Нет фрагментов для экспорта")
@@ -169,10 +171,21 @@ def build_args(
         labels.append(f"[v{i}][a{i}]")
 
     graph.append(f"{''.join(labels)}concat=n={len(segments)}:v=1:a=1[vout][aout]")
+    if overlay is not None and not overlay.is_empty:
+        if text_dir is None:
+            raise ValueError("Для наложения слоёв нужна папка для текстовых слоёв")
+        from ai_video_editor.core.overlay import build_plan
+
+        plan = build_plan(overlay, width, height, len(segments), "vout", "vfinal", text_dir,
+                          duration=sum(seg.length for seg in segments))
+        args += plan.inputs  # входы слоёв идут после входов фрагментов
+        graph.extend(plan.filters)
+    else:
+        graph.append("[vout]null[vfinal]")
 
     args += [
         "-filter_complex", ";".join(graph),
-        "-map", "[vout]", "-map", "[aout]",
+        "-map", "[vfinal]", "-map", "[aout]",
         "-c:v", encoder.name,
         "-b:v", str(bitrate),
         "-maxrate", str(int(bitrate * 1.5)),
@@ -197,8 +210,10 @@ def export(
     on_progress: ProgressFn | None = None,
     cancel: threading.Event | None = None,
     threads: int | None = None,
+    overlay: "OverlayTemplate | None" = None,
+    text_dir: Path | None = None,
 ) -> Path:
-    """Экспортирует ролик.
+    """Экспортирует ролик. overlay — слои поверх готового кадра (тот же проход кодирования).
 
     threads ограничивает число потоков программного кодирования и декодирования.
     Аппаратные энкодеры (VideoToolbox, NVENC) этим параметром не управляются. Пишет во временный файл и переименовывает по завершении.
@@ -211,7 +226,7 @@ def export(
     partial = output.with_name(f"{output.stem}.partial{output.suffix}")
     total = sum(seg.length for seg in segments)
 
-    args = build_args(segments, settings, encoder, partial)
+    args = build_args(segments, settings, encoder, partial, overlay=overlay, text_dir=text_dir)
     if threads:
         # Выходная опция идёт перед путём к файлу, который всегда последний.
         args = args[:-1] + ["-threads", str(int(threads))] + args[-1:]

@@ -53,6 +53,9 @@ from ai_video_editor.core.clips import (
     render_subtitle_preview,
 )
 from ai_video_editor.core.formatting import format_duration
+from ai_video_editor.core.ad_templates import AdTemplateError, AdTemplateStore
+from ai_video_editor.core.overlay import make_finisher
+from ai_video_editor.ui.ad_choice import AdChoice
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.subtitle_panel import SubtitlePanel
 from ai_video_editor.ui.word_editor import WordEditorDialog
@@ -236,12 +239,14 @@ class AnalysisPage(QWidget):
         subtitle_row.addStretch(1)
         subtitle_row.addWidget(self.sub_status, 2)
 
+        self.ad = AdChoice(AdTemplateStore(ctx.db), label="Реклама:")
         bottom = QHBoxLayout()
         bottom.addWidget(self.preview_btn)
         bottom.addStretch(1)
         bottom.addWidget(QLabel("Формат:"))
         bottom.addWidget(self.aspect_combo)
         bottom.addWidget(self.mode_combo)
+        bottom.addWidget(self.ad, 1)
         bottom.addWidget(self.create_btn)
 
         self.clip_progress = QProgressBar()
@@ -569,11 +574,25 @@ class AnalysisPage(QWidget):
         aspect = self.aspect_combo.currentData()
         mode = self.mode_combo.currentData()
         style = self.subtitle_panel.style()
+        try:
+            template = self.ad.template()
+        except AdTemplateError as exc:
+            QMessageBox.warning(self, "Ролики", str(exc))
+            return
+        finisher = None
+        if template is not None:
+            # Клипы из движка уже готовы; рекламный слой добавляется вторым проходом тем же энкодером.
+            encoder = self.ctx.encoder_for("h264")
+            if encoder is None:
+                QMessageBox.warning(self, "Ролики", "Нет работающего энкодера H.264 для наложения рекламы.")
+                return
+            finisher = make_finisher(template, self.ctx.ffmpeg, self.ctx.ffprobe or "ffprobe", encoder,
+                                     self.ctx.thumbs_dir / "ad_text")
 
         worker = TaskWorker(
             limited(self.ctx.governor, lambda report, cancel: render_separate_clips(
                 media, requests, out_dir, aspect=aspect, mode=mode,
-                subtitles=style, on_progress=report, cancel=cancel, resume=True,
+                subtitles=style, on_progress=report, cancel=cancel, resume=True, finish=finisher,
             )),
             self,
         )
