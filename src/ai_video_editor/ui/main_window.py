@@ -21,10 +21,8 @@ from ai_video_editor.core.encoders import load_or_detect
 from ai_video_editor.ui.analysis_page import AnalysisPage
 from ai_video_editor.ui.context import AppContext
 from ai_video_editor.ui.editor_page import EditorPage
-from ai_video_editor.ui.home_page import HomePage
 from ai_video_editor.ui.library_page import LibraryPage
 from ai_video_editor.ui.live_page import LivePage
-from ai_video_editor.ui.project_page import ProjectPage
 from ai_video_editor.ui.ads_page import AdsPage
 from ai_video_editor.ui.publish_page import PublishPage
 from ai_video_editor.ui.settings_page import SettingsPage
@@ -34,8 +32,6 @@ from ai_video_editor.ui.workers import TaskWorker
 
 # (название, ключ страницы или None, этап, в котором появится)
 NAV_ITEMS: tuple[tuple[str, str | None, str], ...] = (
-    ("Главная", "home", ""),
-    ("Создание видео", "project", ""),
     ("AI Монтаж", "analysis", ""),
     ("Редактор", "editor", ""),
     ("AI-сплит-экран", "ai_split", ""),
@@ -62,8 +58,6 @@ class MainWindow(QMainWindow):
         self.nav.setFixedWidth(200)
         self.stack = QStackedWidget()
 
-        self.home = HomePage(ctx)
-        self.project = ProjectPage(ctx)
         self.analysis = AnalysisPage(ctx)
         self.library = LibraryPage(ctx)
         self.editor = EditorPage(ctx)
@@ -74,8 +68,6 @@ class MainWindow(QMainWindow):
         self.publish = PublishPage(ctx)
         self.settings = SettingsPage(ctx, on_recheck=self.start_encoder_check)
         self._pages: dict[str, QWidget] = {
-            "home": self.home,
-            "project": self.project,
             "analysis": self.analysis,
             "library": self.library,
             "editor": self.editor,
@@ -107,8 +99,6 @@ class MainWindow(QMainWindow):
             self.nav.addItem(item)
         self.nav.currentItemChanged.connect(self._on_nav)
 
-        self.home.project_opened.connect(self.open_project)
-        self.project.back_requested.connect(lambda: self._select("home"))
         self.analysis.clips_ready.connect(lambda paths: self.library.add_paths(paths, category="clip"))
         self.library.open_in_editor.connect(self.open_in_editor)
 
@@ -129,7 +119,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Проверка энкодеров…")
         self.start_encoder_check()
         self._tighten_layout()
-        self._select("home")
+        self._select("analysis")
 
     def _tighten_layout(self) -> None:
         """Уменьшаем минимальную ширину, которую задают длинные подписи и списки. Иначе страницы
@@ -174,11 +164,6 @@ class MainWindow(QMainWindow):
                 self.editor.refresh_timelines()
                 self.editor.refresh_sources()
 
-    def open_project(self, project_id: int) -> None:
-        self.project.set_project(project_id)
-        self.analysis.set_project(project_id)
-        self._select("project")
-
     def open_in_editor(self, item_id: int) -> None:
         self.editor.add_library_item(item_id)
         self._select("editor")
@@ -205,7 +190,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Энкодеры проверены")
 
     def encoders_changed(self) -> None:
-        self.project.refresh_encoders()
+        self.analysis.project_page.refresh_encoders()
         self.settings.refresh_encoders()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - имя из Qt
@@ -222,8 +207,9 @@ class MainWindow(QMainWindow):
         self.ai_split.shutdown()
         self.live.shutdown()
         self.publish.shutdown()
-        for worker in (self._encoder_worker, self.project._import_worker, self.project._download_worker,
-                       self.project._export_worker):
+        project = self.analysis.project_page
+        for worker in (self._encoder_worker, project._import_worker, project._download_worker,
+                       project._export_worker):
             if worker is not None:
                 worker.request_cancel()
                 worker.wait(15000)

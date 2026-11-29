@@ -11,12 +11,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QStandardPaths, Qt, QUrl, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QComboBox,
+    QInputDialog,
+    QSplitter,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -35,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.ui.flow_box import FlowBox
+from ai_video_editor.ui.project_page import ProjectPage
 from ai_video_editor.app_platform.paths import cache_dir
 from ai_video_editor.core import subtitles as subs
 from ai_video_editor.core.analysis import (
@@ -71,6 +74,11 @@ def analysis_root() -> Path:
     return cache_dir() / "analysis"
 
 
+def _default_export_folder() -> str:
+    movies = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)
+    return movies or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.HomeLocation)
+
+
 class AnalysisPage(QWidget):
     # Пути созданных роликов: библиотека добавляет их как готовые ролики.
     clips_ready = Signal(list)
@@ -99,6 +107,23 @@ class AnalysisPage(QWidget):
 
         title = QLabel("AI Монтаж")
         title.setObjectName("title")
+
+        # Проект и его материалы: вместо отдельной страницы «Создание видео».
+        self.project_page = ProjectPage(ctx, compact=True)
+        self.project_combo = QComboBox()
+        self.project_combo.setMinimumWidth(220)
+        self.project_combo.currentIndexChanged.connect(self._on_project_changed)
+        new_project_btn = QPushButton("Новый проект")
+        new_project_btn.setObjectName("primary")
+        new_project_btn.clicked.connect(self.create_project)
+        delete_project_btn = QPushButton("Удалить проект")
+        delete_project_btn.setObjectName("danger")
+        delete_project_btn.clicked.connect(self.delete_project)
+        project_row = FlowBox()
+        project_row.addWidget(QLabel("Проект:"))
+        project_row.addWidget(self.project_combo, 1)
+        project_row.addWidget(new_project_btn)
+        project_row.addWidget(delete_project_btn)
 
         self.media_combo = QComboBox()
         self.media_combo.currentIndexChanged.connect(self._on_media_changed)
@@ -161,19 +186,32 @@ class AnalysisPage(QWidget):
         note.setWordWrap(True)
 
         # Вся страница прокручивается: иначе на небольшом окне нижние элементы уходят за край.
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.addWidget(settings_box)
+        right_layout.addWidget(run_row)
+        right_layout.addWidget(self.progress)
+        right_layout.addWidget(self.status)
+        right_layout.addWidget(self.tabs, 1)
+        right_layout.addWidget(self.video)
+        right_layout.addWidget(preview_row)
+        right_layout.addWidget(note)
+        self.tabs.setMinimumHeight(360)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(self.project_page)
+        split.addWidget(right)
+        split.setSizes([340, 760])
+        split.setMinimumHeight(560)
+
         body = QWidget()
         layout = QVBoxLayout(body)
         layout.setContentsMargins(28, 24, 28, 24)
         layout.addWidget(title)
-        layout.addWidget(settings_box)
-        layout.addWidget(run_row)
-        layout.addWidget(self.progress)
-        layout.addWidget(self.status)
-        layout.addWidget(self.tabs, 1)
-        layout.addWidget(self.video)
-        layout.addWidget(preview_row)
-        layout.addWidget(note)
-        self.tabs.setMinimumHeight(360)
+        layout.addWidget(project_row)
+        layout.addWidget(split, 1)
+        self.project_page.media_changed.connect(self._on_media_library_changed)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -305,11 +343,61 @@ class AnalysisPage(QWidget):
         self.media_combo.blockSignals(False)
         self.run_btn.setEnabled(bool(self._media_ids) and self.ctx.tools_ready)
         if not self._media_ids:
-            self.status.setText("В проекте нет видео со звуком. Добавьте его на странице «Создание видео».")
+            self.status.setText("В проекте нет видео со звуком. Добавьте его в материалы слева.")
         else:
             self.status.setText("")
             self._on_media_changed(0)
         self._set_moment_controls(False)
+        self._fill_projects()
+
+    # Проекты ----------------------------------------------------------------
+
+    def _fill_projects(self, select: int | None = None) -> None:
+        projects = self.ctx.db.list_projects()
+        if not projects:
+            select = self.ctx.db.create_project("Новый ролик", _default_export_folder())
+            projects = self.ctx.db.list_projects()
+        self.project_combo.blockSignals(True)
+        self.project_combo.clear()
+        for project in projects:
+            self.project_combo.addItem(project.name, project.id)
+        index = self.project_combo.findData(select) if select is not None else 0
+        self.project_combo.setCurrentIndex(max(0, index))
+        self.project_combo.blockSignals(False)
+        self._on_project_changed(self.project_combo.currentIndex())
+
+    def _on_project_changed(self, index: int) -> None:
+        project_id = self.project_combo.itemData(index) if index >= 0 else None
+        if project_id is None:
+            return
+        self.project_page.set_project(int(project_id))
+        self.set_project(int(project_id))
+
+    def create_project(self) -> None:
+        name, ok = QInputDialog.getText(self, "Новый проект", "Название проекта:", text="Новый ролик")
+        name = name.strip()
+        if not ok or not name:
+            return
+        project_id = self.ctx.db.create_project(name, _default_export_folder())
+        self._fill_projects(select=project_id)
+
+    def delete_project(self) -> None:
+        project_id = self.project_combo.currentData()
+        if project_id is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Удалить проект",
+            f"Удалить проект «{self.project_combo.currentText()}»?\n"
+            "Исходные файлы и готовые ролики на диске останутся.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.ctx.db.delete_project(int(project_id))
+            self._fill_projects()
+
+    def _on_media_library_changed(self) -> None:
+        if self.project_id is not None:
+            self.set_project(self.project_id)
 
     def _current_media(self) -> Path | None:
         if self._media_index < 0 or self._media_index >= len(self._media_paths):

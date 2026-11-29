@@ -64,10 +64,13 @@ _UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 class ProjectPage(QWidget):
     back_requested = Signal()
+    media_changed = Signal()  # список материалов изменился (импорт, ссылка, удаление)
 
-    def __init__(self, ctx: AppContext) -> None:
+    def __init__(self, ctx: AppContext, compact: bool = False) -> None:
+        """compact=True: только материалы проекта (для AI Монтажа). Таймлайн и экспорт скрыты."""
         super().__init__()
         self.ctx = ctx
+        self.compact = compact
         self.project_id: int | None = None
         self._media: dict[int, MediaRow] = {}
         self._import_worker: TaskWorker | None = None
@@ -92,7 +95,7 @@ class ProjectPage(QWidget):
     def _build_ui(self) -> None:
         self.stack = QStackedWidget()
 
-        self.empty_label = QLabel("Откройте проект на главной странице или создайте новый.")
+        self.empty_label = QLabel("Выберите проект.")
         self.empty_label.setObjectName("hint")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -113,6 +116,11 @@ class ProjectPage(QWidget):
         splitter.addWidget(self._build_preview_panel())
         splitter.addWidget(self._build_timeline_panel())
         splitter.setSizes([420, 420, 440])
+        if self.compact:
+            back.setVisible(False)
+            self.title_label.setVisible(False)
+            splitter.widget(1).setVisible(False)
+            splitter.widget(2).setVisible(False)
 
         content = QWidget()
         content_layout = QVBoxLayout(content)
@@ -524,6 +532,7 @@ class ProjectPage(QWidget):
             self._load_media()
         self._set_status(f"Добавлено материалов: {added}")
         self._report_problems(errors, skipped)
+        self.media_changed.emit()
 
     def _on_import_finished(self) -> None:
         self._import_worker = None
@@ -559,6 +568,7 @@ class ProjectPage(QWidget):
         self._load_media()
         self._load_clips()
         self._update_export_state()
+        self.media_changed.emit()
 
     def _on_media_selected(self, current: QListWidgetItem | None, _previous) -> None:
         if current is None:

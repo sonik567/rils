@@ -64,8 +64,17 @@ class MainWindowSmokeTests(unittest.TestCase):
     def test_navigation_contains_all_sections(self):
         window = self._window()
         labels = [window.nav.item(i).text() for i in range(window.nav.count())]
-        for expected in ("Главная", "Создание видео", "Настройки"):
+        for expected in ("AI Монтаж", "Редактор", "Прямой эфир", "Настройки"):
             self.assertTrue(any(label.startswith(expected) for label in labels), expected)
+        # Отдельных «Главной» и «Создания видео» больше нет: проекты и материалы живут в AI Монтаже.
+        for removed in ("Главная", "Создание видео"):
+            self.assertFalse(any(label.startswith(removed) for label in labels), removed)
+
+    def test_app_opens_on_ai_montage_with_project(self):
+        window = self._window()
+        self.assertIs(window.stack.currentWidget(), window._scroll_for["analysis"])
+        self.assertIsNotNone(window.analysis.project_id)
+        self.assertEqual(window.analysis.project_combo.currentData(), window.analysis.project_id)
 
     def test_unfinished_sections_are_not_clickable(self):
         window = self._window()
@@ -74,15 +83,15 @@ class MainWindowSmokeTests(unittest.TestCase):
             if "этап" in item.text():
                 self.assertFalse(item.flags() & Qt.ItemFlag.ItemIsEnabled, item.text())
 
-    def test_open_project_switches_page(self):
+    def test_selecting_project_in_ai_montage_loads_it(self):
         pid = self.db.create_project("Смоук", str(Path(self._tmp.name)))
         window = self._window()
-        window.open_project(pid)
-        self.assertEqual(window.project.project_id, pid)
-        # Страницы лежат внутри QScrollArea, поэтому сравниваем с областью прокрутки страницы.
-        self.assertIs(window.stack.currentWidget(), window._scroll_for["project"])
-        self.assertIs(window._scroll_for["project"].widget(), window.project)
-        self.assertEqual(window.project.title_label.text(), "Смоук")
+        window.analysis._fill_projects(select=pid)
+        self.assertEqual(window.analysis.project_id, pid)
+        self.assertEqual(window.analysis.project_page.project_id, pid)
+        # Таймлайн и экспорт на странице скрыты: остаются только материалы проекта.
+        self.assertTrue(window.analysis.project_page.compact)
+        self.assertFalse(window.analysis.project_page.title_label.isVisible())
 
 
 if __name__ == "__main__":
