@@ -13,6 +13,10 @@ BORDER = "#2c313b"
 TEXT = "#e8eaef"
 MUTED = "#9ba2ae"
 FAINT = "#6b717c"
+# Состояния: успех, предупреждение, ошибка. Используются только через эти имена.
+SUCCESS = "#34d399"
+WARNING = "#fbbf24"
+DANGER = "#f87171"
 
 STYLE = f"""
 QWidget {{ font-size: 13px; color: {TEXT}; }}
@@ -39,6 +43,13 @@ QLabel#chip {{
 QLabel#chipAccent {{
     background: #232a3d; border: 1px solid #2f3e66; border-radius: 12px; padding: 4px 10px; color: #b9c8ff; font-size: 12px;
 }}
+QLabel#ok {{ color: {SUCCESS}; }}
+QLabel#warn {{ color: {WARNING}; }}
+QLabel#error {{ color: {DANGER}; }}
+QToolButton#section-toggle {{
+    background: transparent; border: none; color: {MUTED}; font-weight: 600; padding: 6px 2px; text-align: left;
+}}
+QToolButton#section-toggle:hover {{ color: {TEXT}; }}
 QLabel#subtitle {{ font-size: 15px; font-weight: 600; color: #ffffff; }}
 QLabel#section {{ font-size: 12px; font-weight: 600; color: {MUTED}; }}
 QLabel#hint {{ color: {FAINT}; }}

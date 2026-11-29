@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.ui.more_button import more_button
+from ai_video_editor.ui.collapsible import CollapsibleSection, db_store
 from ai_video_editor.core.translate import TARGET_LANGUAGES, ArgosTranslator, translate_segments
 from ai_video_editor.ui.ad_insert_box import AdInsertBox
 from ai_video_editor.ui.project_page import ProjectPage
@@ -162,9 +163,16 @@ class AnalysisPage(QWidget):
         settings_box = QGroupBox("Анализ")
         form = QFormLayout(settings_box)
         form.addRow("Исходное видео:", self.media_combo)
-        form.addRow("Сколько моментов искать:", self.count_spin)
-        form.addRow("Длительность клипа:", self.target_spin)
-        form.addRow("Язык речи:", self.language_combo)
+        # Редко меняемые параметры — в сворачиваемом блоке, состояние запоминается.
+        load, save = db_store(ctx.db)
+        self.advanced = CollapsibleSection("Дополнительные настройки", "analysis.advanced",
+                                           load=load, save=save)
+        advanced_form = QFormLayout()
+        advanced_form.addRow("Сколько моментов искать:", self.count_spin)
+        advanced_form.addRow("Длительность клипа:", self.target_spin)
+        advanced_form.addRow("Язык речи:", self.language_combo)
+        self.advanced.add_layout(advanced_form)
+        form.addRow(self.advanced)
 
         self.run_btn = QPushButton("Запустить AI-анализ")
         self.run_btn.setObjectName("primary")
@@ -211,7 +219,10 @@ class AnalysisPage(QWidget):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.addWidget(settings_box)
         self.ad_insert = AdInsertBox(ctx)
-        right_layout.addWidget(self.ad_insert)
+        self.ad_insert.setTitle("")
+        ads_section = CollapsibleSection("Реклама в роликах", "analysis.ads", load=load, save=save)
+        ads_section.add_widget(self.ad_insert)
+        right_layout.addWidget(ads_section)
         right_layout.addWidget(run_row)
         right_layout.addWidget(self.progress)
         right_layout.addWidget(self.status)
