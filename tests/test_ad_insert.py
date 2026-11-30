@@ -132,11 +132,14 @@ class RenderTests(unittest.TestCase):
         self.assertGreater(_duration(out), 0)
 
     def test_subtitles_with_banner_and_midroll(self):
-        from ai_video_editor.core.ffmpeg_select import supports_ass
+        from ai_video_editor.core.ffmpeg_select import choose
         from ai_video_editor.core.subtitles import preset_style
+        from ai_video_editor.engine import config as engine_config
 
-        if not supports_ass(FFMPEG):
-            self.skipTest("в этой сборке ffmpeg нет libass")
+        choice = choose()
+        if choice is None or not choice.has_ass:
+            self.skipTest("нет сборки ffmpeg с libass")
+        engine_config._ffmpeg_cache = choice.path  # как в приложении: субтитры берут сборку с libass
         words = [{"word": "привет", "start": 1.0, "end": 1.6}, {"word": "мир", "start": 8.0, "end": 8.6}]
         out = Path(self._tmp.name) / "subs.mp4"
         finish_clip(self.clip, out, words=words, clip_start=0.0, subtitles=preset_style("classic"),

@@ -153,7 +153,8 @@ def finish_clip(
 ) -> Path:
     """Накладывает рекламу и субтитры на готовый клип. src не меняется, результат пишется в out."""
     settings.validate()
-    from ai_video_editor.core.ffmpeg_select import supports_ass
+    from ai_video_editor.core.ffmpeg_select import SubtitlesUnavailable, require_ass
+    from ai_video_editor.engine import config as engine_config
     from ai_video_editor.engine import custom_fonts
 
     src = Path(src)
@@ -183,13 +184,19 @@ def finish_clip(
         banner_h = _even(height * settings.banner_share)
         banner_px = int(round(PLAY_H * settings.banner_share))  # высота баннера в координатах субтитров
 
+    # Субтитры рисуются той же сборкой ffmpeg, что и обычные субтитры приложения (с libass).
+    # Общий ffmpeg приложения может её не иметь, поэтому выбираем явно.
+    run_ffmpeg = ffmpeg
     ass_path: Optional[Path] = None
     if subtitles is not None and subtitles.enabled:
-        if not supports_ass(ffmpeg):
-            raise AdError("В ffmpeg нет субтитров (libass): субтитры с рекламой не построить")
         local = shift_words(words, clip_start, split, ad_len)
         ass_text = build_clip_ass(local, 0.0, total, subtitle_lift(subtitles, banner_px))
         if ass_text:
+            try:
+                require_ass(engine_config.ffmpeg())
+            except SubtitlesUnavailable as exc:
+                raise AdError(str(exc)) from exc
+            run_ffmpeg = engine_config.ffmpeg()
             work.mkdir(parents=True, exist_ok=True)
             ass_path = work / f"{src.stem}.ass"
             ass_path.write_text(ass_text, encoding="utf-8")
@@ -262,7 +269,7 @@ def finish_clip(
     bitrate = video_bitrate(width, height, rate, codec)
     out = Path(out)
     partial = out.with_name(f"{out.stem}.partial{out.suffix}")
-    args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *inputs,
+    args = [run_ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *inputs,
             "-filter_complex", ";".join(parts), "-map", "[vout]"]
     if info.has_audio:
         args += ["-map", "[acat]", "-c:a", "aac", "-b:a", str(AUDIO_BITRATE)]
