@@ -130,6 +130,9 @@ class MainWindow(QMainWindow):
         top.addSpacing(10)
         top.addWidget(self.crumb)
         top.addStretch(1)
+        local = QLabel("● Локально · без облака")
+        local.setObjectName("local")
+        top.addWidget(local)
 
         container = QWidget()
         outer = QVBoxLayout(container)

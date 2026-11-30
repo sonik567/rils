@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 from ai_video_editor.ui.flow_box import FlowBox
 from ai_video_editor.ui.more_button import more_button
 from ai_video_editor.ui.collapsible import CollapsibleSection, db_store
+from ai_video_editor.ui.theme import ACCENT
 from ai_video_editor.core.translate import TARGET_LANGUAGES, ArgosTranslator, translate_segments
 from ai_video_editor.ui.ad_insert_box import AdInsertBox
 from ai_video_editor.ui.project_page import ProjectPage
@@ -116,7 +117,7 @@ class AnalysisPage(QWidget):
         self._player.positionChanged.connect(self._on_position)
         self._player.errorOccurred.connect(lambda _e, msg: self.status.setText(f"Ошибка воспроизведения: {msg}"))
 
-        title = QLabel('AI <span style="color:#4f7cff">Монтаж</span>')
+        title = QLabel(f'AI <span style="color:{ACCENT}">Монтаж</span>')
         title.setObjectName("title")
         title.setTextFormat(Qt.TextFormat.RichText)
         # Подсказки о возможностях, как на витрине: что умеет страница одним взглядом.

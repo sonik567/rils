@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_video_editor.ui.flow_box import FlowBox
+from ai_video_editor.ui.theme import DANGER
 from ai_video_editor.ui.more_button import more_button
 from ai_video_editor.core.formatting import format_duration, format_size
 from ai_video_editor.core.importer import analyze_files, collect_media_files
@@ -293,7 +294,7 @@ class LibraryPage(QWidget):
         if item.width and item.height:
             lines.append(f"Разрешение: {item.width}×{item.height}" + (f", {item.fps:g} FPS" if item.fps else ""))
         if not exists:
-            lines.append("<span style='color:#b91c1c'>Файл не найден на диске. Переместите его обратно или уберите запись.</span>")
+            lines.append(f"<span style='color:{DANGER}'>Файл не найден на диске. Переместите его обратно или уберите запись.</span>")
         self.details.setText("<br>".join(line for line in lines if line))
         self.play_btn.setEnabled(exists)
         if item.kind == "image":
